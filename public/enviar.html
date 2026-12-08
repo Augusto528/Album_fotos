@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Enviar fotos · Álbum de fotos</title>
+  <meta name="robots" content="noindex">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="estilo.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📷</text></svg>">
+</head>
+<body>
+  <header class="topo">
+    <h1 class="marca">Álbum de fotos <span class="marca-sub">· envio</span></h1>
+    <nav class="abas" role="tablist">
+      <button class="aba ativa" data-tela="enviar" role="tab">Enviar fotos</button>
+      <button class="aba" data-tela="todas" role="tab">Todas <span id="contador" class="contador">0</span></button>
+    </nav>
+    <a class="botao" href="/" target="_blank" rel="noopener">Ver o mural ↗</a>
+  </header>
+
+  <!-- ENVIO -->
+  <main id="tela-enviar" class="tela ativa">
+    <label id="zona" class="zona" tabindex="0">
+      <input id="arquivos" type="file" accept="image/*" multiple hidden>
+      <span class="zona-icone">⬆</span>
+      <span class="zona-titulo">Arraste fotos para cá</span>
+      <span class="zona-sub">ou clique para escolher · também dá para colar (Ctrl+V)</span>
+    </label>
+    <ul id="fila" class="fila"></ul>
+  </main>
+
+  <!-- TODAS -->
+  <main id="tela-todas" class="tela">
+    <section id="grade" class="grade"></section>
+  </main>
+
+  <!-- VISUALIZADOR -->
+  <div id="visor" class="visor" hidden>
+    <button class="visor-fechar" aria-label="Fechar">✕</button>
+    <button class="visor-nav ant" aria-label="Anterior">‹</button>
+    <img id="visor-img" alt="">
+    <button class="visor-nav prox" aria-label="Próxima">›</button>
+    <p id="visor-legenda" class="visor-legenda"></p>
+  </div>
+
+  <div id="aviso" class="aviso" hidden></div>
+
+  <script src="enviar.js"></script>
+</body>
+</html>
