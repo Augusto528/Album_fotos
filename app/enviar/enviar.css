@@ -19,7 +19,7 @@ body:not(:has(.mural)) {
   min-height: 100vh;
 }
 
-button, input { font: inherit; color: inherit; }
+button, input, select { font: inherit; color: inherit; }
 code { background: #efe7da; padding: 1px 6px; border-radius: 6px; }
 .suave { color: var(--suave); }
 .espaco { flex: 1; }
@@ -154,6 +154,47 @@ code { background: #efe7da; padding: 1px 6px; border-radius: 6px; }
 .dica-musicas { font-size: .9rem; }
 .dica-musicas summary { cursor: pointer; color: var(--destaque-escuro); }
 .dica-musicas li { margin: 6px 0; }
+
+/* ---------- Períodos ---------- */
+.periodos { background: var(--papel); border: 1px solid var(--borda); border-radius: 16px; padding: 16px 18px; }
+.barra-periodos { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.barra-periodos h2 { margin: 0; font-size: 1.15rem; }
+.lista-periodos { list-style: none; margin: 0 0 12px; padding: 0; }
+.lista-periodos li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 7px 0; border-bottom: 1px solid #f1ebe0; }
+.ordem-botoes { display: flex; gap: 2px; }
+.botao-icone {
+  width: 28px; height: 28px; padding: 0; border-radius: 50%; border: 1px solid var(--borda);
+  background: var(--papel); cursor: pointer; line-height: 1;
+}
+.botao-icone:hover:not(:disabled) { background: #f3ece0; }
+.botao-icone:disabled { opacity: .3; cursor: default; }
+.periodo-nome {
+  border: 0; background: none; padding: 2px 4px; cursor: pointer;
+  font-family: Georgia, "Times New Roman", serif; font-style: italic; font-size: 1.15rem;
+}
+.periodo-nome:hover { color: var(--destaque-escuro); text-decoration: underline; text-underline-offset: 3px; }
+.periodo-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.periodo-form.novo { padding-top: 4px; }
+.campo.ano { width: 5.2em; padding: 7px 10px; text-align: center; }
+.campo-select {
+  border: 1px solid var(--borda); border-radius: 999px; padding: 6px 12px; background: #fff; cursor: pointer;
+}
+.campo-select.escuro { background: rgba(255, 255, 255, .12); border-color: rgba(255, 255, 255, .25); color: var(--papel); }
+.campo-select.escuro option { color: var(--tinta); }
+.zona-periodo { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 6px; font-size: .95rem; }
+
+/* Filtro do acervo por período */
+.filtros { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.filtro {
+  border: 1px solid var(--borda); background: var(--papel); border-radius: 999px;
+  padding: 5px 12px; cursor: pointer; font-size: .9rem;
+}
+.filtro.ativo { background: var(--tinta); border-color: var(--tinta); color: var(--papel); }
+.filtro .contador { margin-left: 2px; }
+.selo-periodo {
+  position: absolute; left: 6px; bottom: 6px; padding: 2px 8px; border-radius: 999px;
+  background: rgba(0, 0, 0, .55); color: #fff; font-size: .72rem; pointer-events: none;
+}
 
 /* ---------- Modal ---------- */
 .modal-fundo { position: fixed; inset: 0; z-index: 100; background: rgba(20, 17, 15, .45); display: grid; place-items: center; padding: 20px; }

@@ -5,24 +5,39 @@
 // A cada sorteio o mural escolhe QUANTAS fotos mostrar (normalmente de 3 a 6) olhando o
 // formato das fotos sorteadas, e pinta o fundo com tons escuros das cores delas.
 //
+// Dois modos, trocados pelo botão de modo (ou tecla C), e lembrados no navegador:
+//   - aleatório: sorteia fotos de todo o álbum;
+//   - cronológico: mostra os períodos (intervalos de anos) na ordem definida em /enviar,
+//     com os anos escritos num canto que não cobre nenhuma foto.
+//
 // Opções pela URL (todas opcionais):
 //   ?n=4            fixa a quantidade de fotos por sorteio (1 a 12)
 //   ?intervalo=15   segundos entre um sorteio e outro (padrão 15)
+//   ?modo=cronologico  começa no modo cronológico
 //
-// Atalhos: espaço ou → sorteia agora · F tela cheia · clique duplo tela cheia.
+// Atalhos: espaço ou → sorteia agora · C troca o modo · F tela cheia · clique duplo tela cheia.
 
 import { useEffect, useRef, useState } from 'react';
-import { aleatorio, escolherQuantidade, planejar, posicionar, type ItemLayout, type Plano, type Posicao } from '@/lib/layout';
+import { aleatorio, embaralhar, escolherQuantidade, planejar, posicionar, type ItemLayout, type Plano, type Posicao, type Tela } from '@/lib/layout';
 import { escura, mediaCores } from '@/lib/cores';
 import { Trilha } from '@/lib/trilha';
-import type { Cor } from '@/lib/tipos';
+import { areaDasFotos, medidasRotulo, sortearLugar, type LugarRotulo } from '@/lib/rotulo';
+import { rotuloPeriodo } from '@/lib/periodos';
+import type { FotoMural as FotoSorteada, PeriodoMural } from '@/lib/tipos';
 
-interface FotoSorteada {
-  id: string;
-  url: string;
-  largura: number;
-  altura: number;
-  cor: Cor;
+export type Modo = 'aleatorio' | 'cronologico';
+
+/** Fontes do rótulo dos anos (variáveis CSS definidas em app/page.tsx). */
+const FONTES = ['--fonte-cormorant', '--fonte-playfair', '--fonte-dancing', '--fonte-parisienne'];
+
+interface Rotulo {
+  chave: string;
+  texto: string;
+  fonte: string;
+  lugar: LugarRotulo;
+  tamanho: number;
+  faixa: number;
+  saindo?: boolean;
 }
 
 interface Item extends ItemLayout {
@@ -51,7 +66,10 @@ export default function Mural() {
   const [controlesVisiveis, setControlesVisiveis] = useState(true);
   const [somLigado, setSomLigado] = useState(false);
   const [faixa, setFaixa] = useState('');
+  const [modo, setModo] = useState<Modo>('aleatorio');
+  const [rotulo, setRotulo] = useState<Rotulo | null>(null);
   const sortearAgora = useRef<() => void>(() => {});
+  const trocarModo = useRef<(m: Modo) => void>(() => {});
   // Foto aberta em tela cheia: lista das fotos que estavam no mural e qual delas.
   const [aberta, setAberta] = useState<{ urls: string[]; indice: number } | null>(null);
   const abertaRef = useRef(aberta);
@@ -72,8 +90,56 @@ export default function Mural() {
     let trocando = false;
     let vivo = true;
 
+    // ----- Modo cronológico -----
+    const salvo = params.get('modo') ?? localStorage.getItem('albumModo');
+    let modoAtual: Modo = salvo === 'cronologico' ? 'cronologico' : 'aleatorio';
+    setModo(modoAtual);
+    let linha: PeriodoMural[] = [];
+    let iPeriodo = -1;
+    let restantes: FotoSorteada[] = []; // fotos do período atual que ainda não apareceram
+    let rotuloAtual: (Rotulo & { periodo: string }) | null = null;
+    let semPeriodosAvisado = false;
+
+    /** Espaço onde as fotos podem ficar (no modo cronológico, sem a faixa do rótulo). */
+    const area = (): { tela: Tela; deslocY: number } => areaDasFotos(tela(), rotuloAtual?.lugar ?? null);
+
+    async function carregarLinha() {
+      try {
+        const r = await fetch('/api/linha-do-tempo');
+        linha = r.ok ? await r.json() : [];
+      } catch {
+        linha = [];
+      }
+    }
+
+    /** Próximas fotos do modo cronológico: segue o período atual até acabar, depois o seguinte. */
+    async function levaCronologica(): Promise<{ periodo: PeriodoMural; fotos: FotoSorteada[] } | null> {
+      if (!restantes.length) {
+        iPeriodo++;
+        if (iPeriodo >= linha.length || !linha.length) {
+          await carregarLinha(); // a cada volta completa, pega períodos e fotos novos
+          iPeriodo = 0;
+        }
+        if (!linha.length) return null;
+        restantes = embaralhar(linha[iPeriodo].fotos);
+      }
+      return { periodo: linha[iPeriodo], fotos: restantes.slice(0, CANDIDATAS) };
+    }
+
+    /** Quantas fotos mostrar no modo cronológico, para o período não terminar com uma foto sozinha. */
+    function quantidadeCronologica(): number | null {
+      if (nFixo) return nFixo;
+      const { W, H } = tela();
+      const maximo = H > W * 1.1 || Math.min(W, H) < 500 ? 4 : 6;
+      if (restantes.length <= maximo) return restantes.length;
+      if (restantes.length < maximo + 3) return Math.ceil(restantes.length / 2);
+      return null;
+    }
+
     function aplicar(itens: Item[], plano: Plano<Item>): Map<Item, Posicao> {
-      const posicoes = posicionar(plano, tela());
+      const { tela: t, deslocY } = area();
+      const posicoes = posicionar(plano, t);
+      for (const p of posicoes.values()) p.cy += deslocY;
       for (const it of itens) {
         const p = posicoes.get(it)!;
         const borda = Math.round(Math.min(Math.max(Math.min(p.w, p.h) * 0.045, 6), 18));
@@ -110,18 +176,53 @@ export default function Mural() {
       trocando = true;
       try {
         const recentes = new Set(atuais.map((it) => it.foto.id));
-        const pedir = nFixo ? Math.max(nFixo, CANDIDATAS) : CANDIDATAS;
-        const r = await fetch(`/api/aleatorias?n=${pedir}&excluir=${encodeURIComponent([...recentes].join(','))}`);
-        const fotos: FotoSorteada[] = r.ok ? await r.json() : [];
-        if (!fotos.length) {
-          setVazio(atuais.length === 0);
-          return;
+        let base: FotoSorteada[];
+        let fixo = nFixo;
+        let periodo: PeriodoMural | null = null;
+
+        const leva = modoAtual === 'cronologico' ? await levaCronologica() : null;
+        if (leva) {
+          semPeriodosAvisado = false;
+          periodo = leva.periodo;
+          base = leva.fotos;
+          fixo = quantidadeCronologica();
+        } else {
+          if (modoAtual === 'cronologico' && !semPeriodosAvisado) {
+            // Ainda não há períodos com fotos: mostra o álbum todo, como no aleatório.
+            semPeriodosAvisado = true;
+            mostrarAviso('Ainda não há fotos com período. Organize os períodos em /enviar.');
+          }
+          const pedir = nFixo ? Math.max(nFixo, CANDIDATAS) : CANDIDATAS;
+          const r = await fetch(`/api/aleatorias?n=${pedir}&excluir=${encodeURIComponent([...recentes].join(','))}`);
+          const fotos: FotoSorteada[] = r.ok ? await r.json() : [];
+          if (!fotos.length) {
+            setVazio(atuais.length === 0);
+            return;
+          }
+          // Fotos que acabaram de aparecer só entram se não houver outras suficientes.
+          const semRepetir = fotos.filter((f) => !recentes.has(f.id));
+          base = semRepetir.length >= 3 || semRepetir.length === fotos.length ? semRepetir : fotos;
         }
         setVazio(false);
 
-        // Fotos que acabaram de aparecer só entram se não houver outras suficientes.
-        const semRepetir = fotos.filter((f) => !recentes.has(f.id));
-        const base = semRepetir.length >= 3 || semRepetir.length === fotos.length ? semRepetir : fotos;
+        // Rótulo com os anos: muda de lugar e de letra quando muda o período.
+        const novoRotulo = periodo
+          ? rotuloAtual?.periodo === periodo.id
+            ? rotuloAtual
+            : (() => {
+                const { fonte: tamanho, faixa } = medidasRotulo(tela());
+                const outras = FONTES.filter((f) => f !== rotuloAtual?.fonte);
+                return {
+                  chave: `${periodo.id}-${Date.now()}`,
+                  periodo: periodo.id,
+                  texto: rotuloPeriodo(periodo),
+                  fonte: outras[Math.floor(Math.random() * outras.length)],
+                  lugar: sortearLugar(rotuloAtual?.lugar ?? null),
+                  tamanho,
+                  faixa,
+                };
+              })()
+          : null;
 
         const candidatas: Item[] = base.map((foto) => ({
           foto,
@@ -132,7 +233,13 @@ export default function Mural() {
           dy: aleatorio(-0.1, 0.1),
           giro: aleatorio(-3.5, 3.5),
         }));
-        let { escolha: novos } = escolherQuantidade(candidatas, tela(), nFixo);
+        const areaNova = areaDasFotos(tela(), novoRotulo?.lugar ?? null).tela;
+        let { escolha: novos } = escolherQuantidade(candidatas, areaNova, fixo);
+        if (periodo) {
+          // Estas já foram vistas neste período (mesmo se alguma não carregar).
+          const vistas = new Set(novos.map((it) => it.foto.id));
+          restantes = restantes.filter((f) => !vistas.has(f.id));
+        }
 
         // Só baixa as fotos escolhidas (economiza internet), e espera carregarem.
         const imagens = await Promise.all(novos.map((it) => carregar(it.foto.url)));
@@ -142,7 +249,9 @@ export default function Mural() {
           return Boolean(img);
         });
         if (!novos.length || !vivo) return;
-        const plano = planejar(novos, tela());
+        const plano = planejar(novos, areaNova);
+        const mudouRotulo = novoRotulo?.chave !== rotuloAtual?.chave;
+        if (mudouRotulo) setRotulo((r) => r && { ...r, saindo: true }); // sai junto com as fotos
 
         // Tira as fotos atuais com calma.
         const antigos = atuais;
@@ -155,6 +264,8 @@ export default function Mural() {
         if (antigos.length) await esperar(900);
 
         atuais = novos;
+        rotuloAtual = novoRotulo;
+        if (mudouRotulo) setRotulo(novoRotulo);
         novos.forEach((it, i) => {
           it.el.className = 'copia entrando';
           it.el.onclick = () => abrirFoto(atuais.map((a) => a.foto.url), atuais.indexOf(it));
@@ -190,6 +301,19 @@ export default function Mural() {
       sortear();
       reagendar();
     };
+    trocarModo.current = (m: Modo) => {
+      if (m === modoAtual) return;
+      modoAtual = m;
+      setModo(m);
+      localStorage.setItem('albumModo', m);
+      // O cronológico sempre recomeça do primeiro período, com a lista atualizada.
+      linha = [];
+      iPeriodo = -1;
+      restantes = [];
+      semPeriodosAvisado = false;
+      mostrarAviso(m === 'cronologico' ? 'Em ordem cronológica' : 'Fotos aleatórias');
+      sortearAgora.current();
+    };
 
     const telaCheia = () => {
       if (document.fullscreenElement) document.exitFullscreen();
@@ -208,6 +332,7 @@ export default function Mural() {
         reagendar();
       }
       if (e.key === 'f' || e.key === 'F') telaCheia();
+      if (e.key === 'c' || e.key === 'C') trocarModo.current(modoAtual === 'aleatorio' ? 'cronologico' : 'aleatorio');
       if (e.key === 'm' || e.key === 'M') alternarSom();
       if ((e.key === 'n' || e.key === 'N') && trilha.current?.tocando) trilha.current.proxima();
     };
@@ -238,7 +363,13 @@ export default function Mural() {
     const aoRedimensionar = () => {
       clearTimeout(timerResize);
       timerResize = setTimeout(() => {
-        if (atuais.length) pintarFundo(atuais, aplicar(atuais, planejar(atuais, tela())));
+        if (!atuais.length) return;
+        if (rotuloAtual) {
+          const { fonte: tamanho, faixa } = medidasRotulo(tela());
+          rotuloAtual = { ...rotuloAtual, tamanho, faixa };
+          setRotulo(rotuloAtual);
+        }
+        pintarFundo(atuais, aplicar(atuais, planejar(atuais, area().tela)));
       }, 150);
     };
 
@@ -298,7 +429,12 @@ export default function Mural() {
   // ---------- Som ----------
   const timerFaixa = useRef<ReturnType<typeof setTimeout>>(undefined);
   function mostrarFaixa(nome: string) {
-    setFaixa(nome);
+    mostrarAviso(`♪ ${nome}`);
+  }
+
+  /** Mensagem curta no canto inferior esquerdo (nome da música, modo escolhido...). */
+  function mostrarAviso(texto: string) {
+    setFaixa(texto);
     clearTimeout(timerFaixa.current);
     timerFaixa.current = setTimeout(() => setFaixa(''), 6000);
   }
@@ -332,6 +468,19 @@ export default function Mural() {
       {vazio && <p className="vazio">Ainda não há fotos no álbum.</p>}
 
       <div className={`controles ${controlesVisiveis ? 'visiveis' : ''}`}>
+        <button
+          className="botao-modo"
+          title={modo === 'aleatorio' ? 'Fotos aleatórias · toque para ver em ordem cronológica (C)' : 'Ordem cronológica · toque para ver fotos aleatórias (C)'}
+          aria-label={modo === 'aleatorio' ? 'Modo aleatório. Trocar para o modo cronológico' : 'Modo cronológico. Trocar para o modo aleatório'}
+          onClick={() => trocarModo.current(modo === 'aleatorio' ? 'cronologico' : 'aleatorio')}
+        >
+          {modo === 'aleatorio' ? (
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3.5c2 0 3.2 1 4.3 2.6l2.4 4.8c1.1 1.6 2.3 2.6 4.3 2.6H21M3 17h3.5c1.4 0 2.4-.5 3.2-1.3M14.3 8.3C15.1 7.5 16.1 7 17.5 7H21M18.5 4.5 21 7l-2.5 2.5M18.5 14.5 21 17l-2.5 2.5" /></svg>
+          ) : (
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18M6 9v6M12 9v6M18 9v6" /><circle cx="6" cy="12" r="1.4" /><circle cx="12" cy="12" r="1.4" /><circle cx="18" cy="12" r="1.4" /></svg>
+          )}
+          <span className="botao-modo-texto">{modo === 'aleatorio' ? 'Aleatório' : 'Cronológico'}</span>
+        </button>
         <button title="Sortear outras fotos (espaço)" aria-label="Sortear outras fotos" onClick={() => sortearAgora.current()}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4.5h-4.5" /></svg>
         </button>
@@ -353,7 +502,22 @@ export default function Mural() {
           </button>
         )}
       </div>
-      {faixa && <p className="faixa" aria-live="polite">♪ {faixa}</p>}
+      {faixa && <p key={faixa} className="faixa" aria-live="polite">{faixa}</p>}
+
+      {rotulo && (
+        <p
+          key={rotulo.chave}
+          className={`anos anos-${rotulo.lugar} ${rotulo.saindo ? 'saindo' : ''}`}
+          style={{
+            fontFamily: `var(${rotulo.fonte}), Georgia, serif`,
+            fontSize: `${rotulo.tamanho}px`,
+            height: `${rotulo.faixa}px`,
+            lineHeight: `${rotulo.faixa}px`,
+          }}
+        >
+          {rotulo.texto}
+        </p>
+      )}
 
       {aberta && (
         <div className="foto-aberta" onClick={fecharFoto} role="dialog" aria-label="Foto em tela cheia">

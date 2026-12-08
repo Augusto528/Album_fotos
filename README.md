@@ -16,7 +16,10 @@ Feito com **Next.js + TypeScript**, hospedado na **Vercel**, com fotos e dados n
 - Respeita as **dimensões de cada foto** (retrato, paisagem, quadrada, panorâmica), com borda de papel, sombra e um leve giro.
 - **O fundo acompanha as cores das fotos**, em tons escuros e suaves, mudando devagar.
 - Atalhos: **espaço** ou **→** sorteia na hora, **F** ou clique duplo entra em tela cheia, **M** liga/desliga o som, **N** próxima música.
-- Pela URL: `/?n=3` fixa a quantidade; `/?intervalo=30` muda o tempo entre sorteios (segundos).
+- Pela URL: `/?n=3` fixa a quantidade; `/?intervalo=30` muda o tempo entre sorteios (segundos); `/?modo=cronologico` já abre no modo cronológico.
+- **Dois modos**, trocados pelo botão de modo nos controles (ou tecla **C**), e lembrados no navegador:
+  - **Aleatório**: sorteia fotos do álbum todo.
+  - **Cronológico**: mostra os **períodos** (intervalos de anos, como 1990 – 1995) na ordem definida em `/enviar`, um de cada vez, até passar por todas as fotos do período. Os anos aparecem escritos num canto sorteado, numa faixa reservada onde nenhuma foto entra, com uma letra bonita sorteada a cada período (Cormorant, Playfair, Dancing Script ou Parisienne). Fotos sem período não aparecem nesse modo.
 
 ### Envio e organização: `/enviar`
 
@@ -27,6 +30,9 @@ Feito com **Next.js + TypeScript**, hospedado na **Vercel**, com fotos e dados n
 - **Exclusão em massa**: clique nas fotos para selecionar, **Shift+clique** seleciona um intervalo, "Selecionar todas" (ou Ctrl+A), e apague todas de uma vez. Delete/Backspace também abre a confirmação.
 - Botão ⤢ em cada foto abre a foto grande (setas ← → navegam).
 - Formatos: JPG, PNG, WebP, GIF, AVIF. Fotos HEIC (iPhone) só abrem pelo Safari; em outros navegadores, converta para JPG.
+- **Períodos** (para o modo cronológico): crie um período com o ano inicial e final, edite os anos, mude a ordem com ↑ ↓ (ou "Ordenar por ano") e apague (as fotos continuam no álbum, sem período).
+- **Período no envio**: escolha "Período destas fotos" antes de enviar, e todas as fotos daquela leva já entram no período. Fotos repetidas enviadas com um período escolhido mudam para esse período.
+- **Mudar o período de várias fotos**: selecione as fotos e use "Colocar no período…". Os botões acima da grade filtram as fotos por período.
 - **Músicas do mural**: envie arquivos MP3, M4A ou OGG (até 50 MB cada), ouça e apague por ali.
 
 ## Som do mural

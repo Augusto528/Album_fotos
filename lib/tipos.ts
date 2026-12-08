@@ -21,6 +21,8 @@ export interface Foto {
   hash: string;
   dataFoto: string | null;
   criadaEm: string;
+  /** Período (intervalo de anos) a que a foto pertence, se houver. */
+  periodoId: string | null;
 }
 
 /** O que o navegador manda depois de enviar os arquivos de uma foto. */
@@ -33,6 +35,7 @@ export interface NovaFoto {
   tamanho: number;
   hash: string;
   dataFoto: string | null;
+  periodoId?: string | null;
 }
 
 /** Endereço para onde o navegador envia um arquivo (PUT com FormData). */
@@ -59,4 +62,29 @@ export interface Musica {
 export interface MusicaPreparada {
   id: string;
   destino: DestinoEnvio;
+}
+
+/** Um intervalo de anos, como 1990–1995. A ordem é a escolhida em /enviar. */
+export interface Periodo {
+  id: string;
+  anoInicio: number;
+  anoFim: number;
+  ordem: number;
+}
+
+/** Foto como o mural recebe (só o necessário para mostrar). */
+export interface FotoMural {
+  id: string;
+  url: string;
+  largura: number;
+  altura: number;
+  cor: Cor;
+}
+
+/** Um período com as suas fotos, para o modo cronológico do mural. */
+export interface PeriodoMural {
+  id: string;
+  anoInicio: number;
+  anoFim: number;
+  fotos: FotoMural[];
 }
