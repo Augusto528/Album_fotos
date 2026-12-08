@@ -21,6 +21,12 @@ create index if not exists fotos_criada_em_idx on public.fotos (criada_em desc);
 -- Com RLS ligado e nenhuma regra, as chaves públicas não acessam nada.
 alter table public.fotos enable row level security;
 
+-- Desde 2026 o Supabase não expõe tabelas novas na Data API automaticamente:
+-- é preciso dar permissão explícita. Só o servidor (service_role) recebe acesso;
+-- as chaves públicas (anon/authenticated) ficam sem nenhum.
+grant select, insert, delete on table public.fotos to service_role;
+revoke all on table public.fotos from anon, authenticated;
+
 -- 2. Bucket "fotos": leitura pública (o mural mostra as fotos), escrita só pelo servidor,
 --    por endereços assinados. Limite de 50 MB por arquivo (máximo do plano gratuito).
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
