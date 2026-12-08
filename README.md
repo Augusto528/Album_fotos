@@ -28,7 +28,7 @@ Feito com **Next.js + TypeScript**, hospedado na **Vercel**, com fotos e dados n
 
 ## Rodar no seu computador
 
-Precisa do [Node.js](https://nodejs.org) 20.9 ou mais novo.
+Precisa do [Node.js](https://nodejs.org) 22.
 
 ```bash
 npm install
@@ -54,7 +54,7 @@ Para usar o Supabase também no computador, copie `.env.example` para `.env.loca
 ### 2. Vercel (site)
 
 1. Entre em <https://vercel.com> com sua conta do GitHub e clique em **Add New → Project**.
-2. Importe o repositório `Album_fotos`. O Next.js é detectado sozinho.
+2. Importe o repositório `Album_fotos`. Em **Framework Preset**, confira que está **Next.js** (o `vercel.json` do repositório já força isso).
 3. Em **Environment Variables**, adicione:
 
    | Nome                         | Valor                                           |
