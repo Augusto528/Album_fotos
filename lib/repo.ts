@@ -12,7 +12,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { Cor, EnvioPreparado, Foto, Musica, MusicaPreparada, NovaFoto } from './tipos';
+import type { Cor, EnvioPreparado, Foto, Musica, MusicaPreparada, NovaFoto, Periodo } from './tipos';
+import { posicaoCronologica } from './periodos';
 
 export const BUCKET = 'fotos';
 export const BUCKET_MUSICAS = 'musicas';
@@ -36,7 +37,18 @@ export interface Repo {
   prepararMusica(extensao: string): Promise<MusicaPreparada>;
   registrarMusica(id: string, extensao: string, nome: string, tamanho: number): Promise<Musica>;
   apagarMusicas(ids: string[]): Promise<number>;
+  listarPeriodos(): Promise<Periodo[]>;
+  criarPeriodo(anoInicio: number, anoFim: number): Promise<Periodo>;
+  editarPeriodo(id: string, anoInicio: number, anoFim: number): Promise<Periodo>;
+  reordenarPeriodos(ids: string[]): Promise<void>;
+  apagarPeriodo(id: string): Promise<void>;
+  /** Coloca as fotos num período (ou tira de qualquer período, com null). */
+  definirPeriodo(fotoIds: string[], periodoId: string | null): Promise<number>;
 }
+
+export class PeriodoInexistente extends Error {}
+
+const UUID = /^[0-9a-f-]{36}$/;
 
 const caminhoMusica = (id: string, ext: string) => `musicas/${id}.${ext}`;
 
@@ -60,6 +72,14 @@ function validarNova(n: NovaFoto): void {
   if (!uuid.test(n.id)) throw new Error('id inválido');
   if (!(n.largura > 0 && n.altura > 0)) throw new Error('dimensões inválidas');
   if (!/^[0-9a-f]{40,64}$/.test(n.hash)) throw new Error('hash inválido');
+  if (n.periodoId != null && !UUID.test(n.periodoId)) throw new Error('período inválido');
+}
+
+/** Lista na ordem escolhida, com o período novo encaixado pela data. */
+function comNovo(lista: Periodo[], novo: Periodo): Periodo[] {
+  const ordenada = lista.slice().sort((a, b) => a.ordem - b.ordem);
+  ordenada.splice(posicaoCronologica(ordenada, novo), 0, novo);
+  return ordenada.map((p, i) => ({ ...p, ordem: i }));
 }
 
 // ---------------------------------------------------------------- Supabase
@@ -74,7 +94,17 @@ interface Linha {
   hash: string;
   data_foto: string | null;
   criada_em: string;
+  periodo_id?: string | null;
 }
+
+interface LinhaPeriodo {
+  id: string;
+  ano_inicio: number;
+  ano_fim: number;
+  ordem: number;
+}
+
+const paraPeriodo = (l: LinhaPeriodo): Periodo => ({ id: l.id, anoInicio: l.ano_inicio, anoFim: l.ano_fim, ordem: l.ordem });
 
 let clienteSupabase: SupabaseClient | null = null;
 function supa(): SupabaseClient {
@@ -99,6 +129,7 @@ function supabaseRepo(): Repo {
     hash: l.hash,
     dataFoto: l.data_foto,
     criadaEm: l.criada_em,
+    periodoId: l.periodo_id ?? null,
   });
 
   return {
@@ -150,10 +181,14 @@ function supabaseRepo(): Repo {
           tamanho: Math.round(n.tamanho),
           hash: n.hash,
           data_foto: n.dataFoto,
+          // Só manda a coluna quando há período: assim o envio segue funcionando mesmo
+          // antes de a tabela de períodos existir no banco.
+          ...(n.periodoId ? { periodo_id: n.periodoId } : {}),
         })
         .select()
         .single();
       if (error) {
+        if (error.code === '23503') throw new PeriodoInexistente('Esse período não existe mais.');
         if (error.code === '23505') {
           await s.storage.from(BUCKET).remove(Object.values(caminhos(n.id)));
           throw new FotoRepetida('Esta foto já está no álbum.');
@@ -232,6 +267,64 @@ function supabaseRepo(): Repo {
       if (error) throw error;
       return data.length;
     },
+
+    async listarPeriodos() {
+      const { data, error } = await s.from('periodos').select('*').order('ordem').order('ano_inicio');
+      if (error) throw error;
+      return (data as LinhaPeriodo[]).map(paraPeriodo);
+    },
+
+    async criarPeriodo(anoInicio, anoFim) {
+      const id = crypto.randomUUID();
+      const lista = comNovo(await this.listarPeriodos(), { id, anoInicio, anoFim, ordem: 0 });
+      const novo = lista.find((p) => p.id === id)!;
+      const { error } = await s.from('periodos').insert({ id, ano_inicio: anoInicio, ano_fim: anoFim, ordem: novo.ordem });
+      if (error) throw error;
+      await this.reordenarPeriodos(lista.map((p) => p.id));
+      return novo;
+    },
+
+    async editarPeriodo(id, anoInicio, anoFim) {
+      const { data, error } = await s
+        .from('periodos')
+        .update({ ano_inicio: anoInicio, ano_fim: anoFim })
+        .eq('id', id)
+        .select()
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) throw new PeriodoInexistente('Esse período não existe mais.');
+      return paraPeriodo(data as LinhaPeriodo);
+    },
+
+    async reordenarPeriodos(ids) {
+      const resultados = await Promise.all(ids.map((id, ordem) => s.from('periodos').update({ ordem }).eq('id', id)));
+      const falha = resultados.find((r) => r.error);
+      if (falha) throw falha.error;
+    },
+
+    async apagarPeriodo(id) {
+      // As fotos do período ficam "sem período" (on delete set null no banco).
+      const { error } = await s.from('periodos').delete().eq('id', id);
+      if (error) throw error;
+    },
+
+    async definirPeriodo(fotoIds, periodoId) {
+      if (!fotoIds.length) return 0;
+      let total = 0;
+      for (let i = 0; i < fotoIds.length; i += 200) {
+        const { data, error } = await s
+          .from('fotos')
+          .update({ periodo_id: periodoId })
+          .in('id', fotoIds.slice(i, i + 200))
+          .select('id');
+        if (error) {
+          if (error.code === '23503') throw new PeriodoInexistente('Esse período não existe mais.');
+          throw error;
+        }
+        total += data.length;
+      }
+      return total;
+    },
   };
 }
 
@@ -295,6 +388,7 @@ function emFila<T>(tarefa: () => Promise<T>): Promise<T> {
 function localRepo(): Repo {
   const paraFoto = (l: LinhaLocal): Foto => ({
     ...l,
+    periodoId: l.periodoId ?? null,
     url: `/api/local/${caminhos(l.id).foto}`,
     miniaturaUrl: `/api/local/${caminhos(l.id).miniatura}`,
   });
@@ -331,6 +425,7 @@ function localRepo(): Repo {
           hash: n.hash,
           dataFoto: n.dataFoto,
           criadaEm: new Date().toISOString(),
+          periodoId: n.periodoId ?? null,
         };
         linhas.unshift(linha);
         await gravarLocal(linhas);
@@ -393,6 +488,69 @@ function localRepo(): Repo {
         return linhas.length - ficam.length;
       });
     },
+
+    async listarPeriodos() {
+      return (await lerPeriodosLocal()).sort((a, b) => a.ordem - b.ordem);
+    },
+
+    criarPeriodo(anoInicio, anoFim) {
+      return emFila(async () => {
+        const id = crypto.randomUUID();
+        const lista = comNovo(await lerPeriodosLocal(), { id, anoInicio, anoFim, ordem: 0 });
+        await gravarJson(ARQUIVO_PERIODOS, lista);
+        return lista.find((p) => p.id === id)!;
+      });
+    },
+
+    editarPeriodo(id, anoInicio, anoFim) {
+      return emFila(async () => {
+        const lista = await lerPeriodosLocal();
+        const p = lista.find((x) => x.id === id);
+        if (!p) throw new PeriodoInexistente('Esse período não existe mais.');
+        Object.assign(p, { anoInicio, anoFim });
+        await gravarJson(ARQUIVO_PERIODOS, lista);
+        return p;
+      });
+    },
+
+    reordenarPeriodos(ids) {
+      return emFila(async () => {
+        const lista = await lerPeriodosLocal();
+        for (const p of lista) {
+          const i = ids.indexOf(p.id);
+          if (i >= 0) p.ordem = i;
+        }
+        await gravarJson(ARQUIVO_PERIODOS, lista);
+      });
+    },
+
+    apagarPeriodo(id) {
+      return emFila(async () => {
+        await gravarJson(ARQUIVO_PERIODOS, (await lerPeriodosLocal()).filter((p) => p.id !== id));
+        const fotos = await lerLocal();
+        for (const f of fotos) if (f.periodoId === id) f.periodoId = null;
+        await gravarLocal(fotos);
+      });
+    },
+
+    definirPeriodo(fotoIds, periodoId) {
+      return emFila(async () => {
+        if (periodoId && !(await lerPeriodosLocal()).some((p) => p.id === periodoId)) {
+          throw new PeriodoInexistente('Esse período não existe mais.');
+        }
+        const alvo = new Set(fotoIds);
+        const fotos = await lerLocal();
+        let total = 0;
+        for (const f of fotos) {
+          if (alvo.has(f.id)) {
+            f.periodoId = periodoId;
+            total++;
+          }
+        }
+        await gravarLocal(fotos);
+        return total;
+      });
+    },
   };
 }
 
@@ -413,3 +571,13 @@ const paraMusicaLocal = (l: LinhaMusica): Musica => ({
   tamanho: l.tamanho,
   criadaEm: l.criada_em,
 });
+
+const ARQUIVO_PERIODOS = path.join(PASTA, 'periodos.json');
+
+async function lerPeriodosLocal(): Promise<Periodo[]> {
+  try {
+    return JSON.parse(await fs.readFile(ARQUIVO_PERIODOS, 'utf8'));
+  } catch {
+    return [];
+  }
+}

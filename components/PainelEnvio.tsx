@@ -7,13 +7,19 @@
 //   estão no álbum são puladas automaticamente.
 // - Exclusão em massa: clique para selecionar (Shift+clique seleciona um intervalo),
 //   "Selecionar todas", e apague todas as selecionadas de uma vez.
+// - Períodos (intervalos de anos) para o modo cronológico do mural: crie, edite, mude a
+//   ordem e apague; escolha o período antes de enviar, ou coloque várias fotos num período
+//   de uma vez pela seleção.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { enviarArquivo, impressaoDigital, prepararFoto } from '@/lib/imagem';
-import type { EnvioPreparado, Foto, Musica, MusicaPreparada } from '@/lib/tipos';
+import { posicaoCronologica, problemaNosAnos, rotuloPeriodo } from '@/lib/periodos';
+import type { EnvioPreparado, Foto, Musica, MusicaPreparada, Periodo } from '@/lib/tipos';
 
 type EstadoAcesso = 'carregando' | 'entrar' | 'ok' | 'sem-config';
 type EstadoItem = 'esperando' | 'verificando' | 'enviando' | 'ok' | 'repetida' | 'erro';
+/** Filtro do acervo: todas, só as sem período, ou o id de um período. */
+type Filtro = 'todas' | 'sem' | string;
 
 interface ItemFila {
   chave: string;
@@ -90,6 +96,20 @@ export default function PainelEnvio() {
   const [enviandoMusica, setEnviandoMusica] = useState<{ nome: string; progresso: number } | null>(null);
   const [apagarMusica, setApagarMusica] = useState<string | null>(null);
   const entradaMusicas = useRef<HTMLInputElement>(null);
+  const [periodos, setPeriodos] = useState<Periodo[]>([]);
+  const [periodosIndisponiveis, setPeriodosIndisponiveis] = useState(false);
+  const [periodoEnvio, setPeriodoEnvio] = useState('');
+  const [filtro, setFiltro] = useState<Filtro>('todas');
+  const [novoInicio, setNovoInicio] = useState('');
+  const [novoFim, setNovoFim] = useState('');
+  const [editando, setEditando] = useState<{ id: string; inicio: string; fim: string } | null>(null);
+  const [apagarPeriodoId, setApagarPeriodoId] = useState<string | null>(null);
+  const [movendo, setMovendo] = useState(false);
+  const periodoDoItemRef = useRef(new Map<string, string>());
+  const fotosRef = useRef<Foto[]>([]);
+  fotosRef.current = fotos;
+  const periodoEnvioRef = useRef('');
+  periodoEnvioRef.current = periodoEnvio;
 
   const arquivosRef = useRef(new Map<string, File>());
   const pendentesRef = useRef<string[]>([]);
@@ -178,6 +198,155 @@ export default function PainelEnvio() {
     if (acesso === 'ok') carregarMusicas();
   }, [acesso, carregarMusicas]);
 
+  // ---------- Períodos ----------
+  const carregarPeriodos = useCallback(async () => {
+    try {
+      setPeriodos(await api<Periodo[]>('/api/periodos'));
+      setPeriodosIndisponiveis(false);
+    } catch {
+      // Normalmente: a tabela de períodos ainda não foi criada no Supabase.
+      setPeriodosIndisponiveis(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (acesso === 'ok') carregarPeriodos();
+  }, [acesso, carregarPeriodos]);
+
+  const tratarErro = useCallback((e: unknown) => {
+    if (e instanceof NaoAutorizado) setAcesso('entrar');
+    else avisar((e as Error).message);
+  }, [avisar]);
+
+  async function criarPeriodo(e: React.FormEvent) {
+    e.preventDefault();
+    const anoInicio = Number(novoInicio);
+    const anoFim = novoFim.trim() ? Number(novoFim) : anoInicio;
+    const problema = problemaNosAnos(anoInicio, anoFim);
+    if (problema) return avisar(problema);
+    try {
+      const p = await api<Periodo>('/api/periodos', { method: 'POST', body: JSON.stringify({ anoInicio, anoFim }) });
+      setPeriodos((lista) => {
+        const nova = lista.slice();
+        nova.splice(posicaoCronologica(nova, p), 0, p);
+        return nova;
+      });
+      setNovoInicio('');
+      setNovoFim('');
+      // Já deixa o período novo escolhido para os próximos envios.
+      setPeriodoEnvio(p.id);
+      avisar(`Período ${rotuloPeriodo(p)} criado.`);
+    } catch (err) {
+      tratarErro(err);
+    }
+  }
+
+  async function salvarEdicao() {
+    if (!editando) return;
+    const anoInicio = Number(editando.inicio);
+    const anoFim = editando.fim.trim() ? Number(editando.fim) : anoInicio;
+    const problema = problemaNosAnos(anoInicio, anoFim);
+    if (problema) return avisar(problema);
+    try {
+      const p = await api<Periodo>('/api/periodos', { method: 'PATCH', body: JSON.stringify({ id: editando.id, anoInicio, anoFim }) });
+      setPeriodos((lista) => lista.map((x) => (x.id === p.id ? { ...x, anoInicio: p.anoInicio, anoFim: p.anoFim } : x)));
+      setEditando(null);
+    } catch (err) {
+      tratarErro(err);
+    }
+  }
+
+  async function moverPeriodo(i: number, direcao: -1 | 1) {
+    const j = i + direcao;
+    if (j < 0 || j >= periodos.length) return;
+    const nova = periodos.slice();
+    [nova[i], nova[j]] = [nova[j], nova[i]];
+    setPeriodos(nova);
+    try {
+      await api('/api/periodos/ordem', { method: 'PUT', body: JSON.stringify({ ids: nova.map((p) => p.id) }) });
+    } catch (err) {
+      setPeriodos(periodos);
+      tratarErro(err);
+    }
+  }
+
+  function ordenarPorAno() {
+    const nova = periodos.slice().sort((a, b) => a.anoInicio - b.anoInicio || a.anoFim - b.anoFim);
+    setPeriodos(nova);
+    api('/api/periodos/ordem', { method: 'PUT', body: JSON.stringify({ ids: nova.map((p) => p.id) }) }).catch((err) => {
+      setPeriodos(periodos);
+      tratarErro(err);
+    });
+  }
+
+  async function apagarPeriodo(id: string) {
+    try {
+      await api('/api/periodos', { method: 'DELETE', body: JSON.stringify({ id }) });
+      setPeriodos((lista) => lista.filter((p) => p.id !== id));
+      setFotos((f) => f.map((foto) => (foto.periodoId === id ? { ...foto, periodoId: null } : foto)));
+      if (periodoEnvio === id) setPeriodoEnvio('');
+      if (filtro === id) setFiltro('todas');
+    } catch (err) {
+      tratarErro(err);
+    } finally {
+      setApagarPeriodoId(null);
+    }
+  }
+
+  /** Coloca fotos num período (ou tira, com null). */
+  const definirPeriodo = useCallback(async (ids: string[], periodoId: string | null) => {
+    if (!ids.length) return 0;
+    let alteradas = 0;
+    for (let i = 0; i < ids.length; i += 1000) {
+      const r = await api<{ alteradas: number }>('/api/fotos', {
+        method: 'PATCH',
+        body: JSON.stringify({ ids: ids.slice(i, i + 1000), periodoId }),
+      });
+      alteradas += r.alteradas;
+    }
+    const alvo = new Set(ids);
+    setFotos((f) => f.map((foto) => (alvo.has(foto.id) ? { ...foto, periodoId } : foto)));
+    return alteradas;
+  }, []);
+
+  async function moverSelecionadas(valor: string) {
+    const periodoId = valor === 'sem' ? null : valor;
+    const ids = [...selecao];
+    setMovendo(true);
+    try {
+      const n = await definirPeriodo(ids, periodoId);
+      const destino = periodoId ? rotuloPeriodo(periodos.find((p) => p.id === periodoId)!) : 'sem período';
+      avisar(`${n} foto${n === 1 ? '' : 's'} em ${destino}.`);
+      setSelecao(new Set());
+    } catch (err) {
+      tratarErro(err);
+    } finally {
+      setMovendo(false);
+    }
+  }
+
+  const contagemPorPeriodo = useMemo(() => {
+    const c = new Map<string, number>();
+    for (const f of fotos) {
+      const k = f.periodoId ?? 'sem';
+      c.set(k, (c.get(k) ?? 0) + 1);
+    }
+    return c;
+  }, [fotos]);
+
+  const nomePeriodo = useMemo(() => new Map(periodos.map((p) => [p.id, rotuloPeriodo(p)])), [periodos]);
+
+  // Fotos que aparecem na grade, conforme o filtro escolhido.
+  const visiveis = useMemo(
+    () =>
+      filtro === 'todas'
+        ? fotos
+        : filtro === 'sem'
+          ? fotos.filter((f) => !f.periodoId || !nomePeriodo.has(f.periodoId))
+          : fotos.filter((f) => f.periodoId === filtro),
+    [fotos, filtro, nomePeriodo],
+  );
+
   useEffect(() => {
     api<{ precisaSenha: boolean; configurado: boolean; autorizado: boolean }>('/api/entrar')
       .then((r) => {
@@ -223,6 +392,7 @@ export default function PainelEnvio() {
     const novos = imagens.map((arquivo) => {
       const chave = crypto.randomUUID();
       arquivosRef.current.set(chave, arquivo);
+      if (periodoEnvioRef.current) periodoDoItemRef.current.set(chave, periodoEnvioRef.current);
       return { chave, nome: arquivo.webkitRelativePath || arquivo.name, estado: 'esperando' as const, progresso: 0 };
     });
     setFila((f) => [...f, ...novos]);
@@ -270,16 +440,26 @@ export default function PainelEnvio() {
     });
     const jaTem = new Set([...existentes, ...hashesRef.current]);
     const vaoSubir: string[] = [];
+    // Foto repetida enviada com um período escolhido: a que já está no álbum vai para esse período.
+    const porHash = new Map(fotosRef.current.map((f) => [f.hash, f]));
+    const mudarPeriodo = new Map<string, string[]>();
     for (const chave of chaves) {
       const h = hashes.get(chave)!;
       if (jaTem.has(h)) {
         atualizarItem(chave, { estado: 'repetida', progresso: 1 });
         arquivosRef.current.delete(chave);
+        const periodoId = periodoDoItemRef.current.get(chave);
+        const existente = porHash.get(h);
+        if (periodoId && existente && existente.periodoId !== periodoId) {
+          mudarPeriodo.set(periodoId, [...(mudarPeriodo.get(periodoId) ?? []), existente.id]);
+        }
+        periodoDoItemRef.current.delete(chave);
       } else {
         jaTem.add(h); // a mesma foto duas vezes na mesma leva também conta como repetida
         vaoSubir.push(chave);
       }
     }
+    for (const [periodoId, ids] of mudarPeriodo) await definirPeriodo(ids, periodoId);
     if (!vaoSubir.length) return;
 
     // 2. Endereços assinados para enviar direto ao armazenamento.
@@ -318,12 +498,14 @@ export default function PainelEnvio() {
           tamanho: p.foto.size,
           hash,
           dataFoto: arquivo.lastModified ? new Date(arquivo.lastModified).toISOString() : null,
+          periodoId: periodoDoItemRef.current.get(chave) ?? null,
         }),
       });
       hashesRef.current.add(hash);
       setFotos((f) => [foto, ...f]);
       atualizarItem(chave, { estado: 'ok', progresso: 1 });
       arquivosRef.current.delete(chave);
+      periodoDoItemRef.current.delete(chave);
     } catch (e) {
       if (e instanceof NaoAutorizado) throw e;
       const status = (e as { status?: number }).status;
@@ -391,7 +573,7 @@ export default function PainelEnvio() {
 
   // ---------- Seleção e exclusão ----------
   function clicarFoto(i: number, e: React.MouseEvent) {
-    const id = fotos[i].id;
+    const id = visiveis[i].id;
     const anterior = ultimoCliqueRef.current;
     const intervalo = e.shiftKey && anterior !== null;
     setSelecao((atual) => {
@@ -400,8 +582,8 @@ export default function PainelEnvio() {
         const [a, b] = [anterior, i].sort((x, y) => x - y);
         const marcar = !atual.has(id);
         for (let j = a; j <= b; j++) {
-          if (marcar) nova.add(fotos[j].id);
-          else nova.delete(fotos[j].id);
+          if (marcar) nova.add(visiveis[j].id);
+          else nova.delete(visiveis[j].id);
         }
       } else if (nova.has(id)) nova.delete(id);
       else nova.add(id);
@@ -441,26 +623,26 @@ export default function PainelEnvio() {
   // Teclado: Esc fecha o visor/limpa a seleção, setas navegam no visor, Ctrl+A seleciona todas.
   useEffect(() => {
     const aoTeclar = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      if (['INPUT', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) return;
       if (visor !== null) {
         if (e.key === 'Escape') setVisor(null);
-        if (e.key === 'ArrowRight') setVisor((v) => (v! + 1) % fotos.length);
-        if (e.key === 'ArrowLeft') setVisor((v) => (v! - 1 + fotos.length) % fotos.length);
+        if (e.key === 'ArrowRight') setVisor((v) => (v! + 1) % visiveis.length);
+        if (e.key === 'ArrowLeft') setVisor((v) => (v! - 1 + visiveis.length) % visiveis.length);
         return;
       }
       if (e.key === 'Escape') {
         if (confirmando) setConfirmando(false);
         else setSelecao(new Set());
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && fotos.length) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && visiveis.length) {
         e.preventDefault();
-        setSelecao(new Set(fotos.map((f) => f.id)));
+        setSelecao(new Set(visiveis.map((f) => f.id)));
       }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selecao.size && !confirmando) setConfirmando(true);
     };
     window.addEventListener('keydown', aoTeclar);
     return () => window.removeEventListener('keydown', aoTeclar);
-  }, [visor, fotos, selecao, confirmando]);
+  }, [visor, visiveis, selecao, confirmando]);
 
   // ---------- Resumo da fila ----------
   const resumo = useMemo(() => {
@@ -512,7 +694,7 @@ export default function PainelEnvio() {
     );
   }
 
-  const fotoVisor = visor !== null ? fotos[visor] : null;
+  const fotoVisor = visor !== null ? visiveis[visor] : null;
 
   return (
     <>
@@ -530,6 +712,15 @@ export default function PainelEnvio() {
           <span className="zona-icone">⬆</span>
           <span className="zona-titulo">Arraste fotos ou pastas para cá</span>
           <span className="zona-sub">pode mandar muitas de uma vez · também dá para colar (Ctrl+V)</span>
+          {periodos.length > 0 && (
+            <label className="zona-periodo">
+              Período destas fotos:
+              <select className="campo-select" value={periodoEnvio} onChange={(e) => setPeriodoEnvio(e.target.value)}>
+                <option value="">sem período</option>
+                {periodos.map((p) => <option key={p.id} value={p.id}>{rotuloPeriodo(p)}</option>)}
+              </select>
+            </label>
+          )}
           <div className="zona-botoes">
             <button className="botao principal" onClick={() => entradaArquivos.current?.click()}>Escolher fotos</button>
             <button className="botao" onClick={() => entradaPasta.current?.click()}>Escolher uma pasta</button>
@@ -594,17 +785,98 @@ export default function PainelEnvio() {
           </section>
         )}
 
+        {/* PERÍODOS */}
+        <section className="periodos">
+          <div className="barra-periodos">
+            <h2>Períodos <span className="contador">{periodos.length}</span></h2>
+            <span className="suave dica">O modo cronológico do mural mostra os períodos nesta ordem, com os anos num canto da tela.</span>
+            <span className="espaco" />
+            {periodos.length > 1 && (
+              <button className="botao pequeno discreto" onClick={ordenarPorAno} title="Arruma a lista pelos anos">Ordenar por ano</button>
+            )}
+          </div>
+          {periodosIndisponiveis ? (
+            <p className="suave">
+              Os períodos ainda não estão ativados no banco. Rode de novo o arquivo <code>supabase/schema.sql</code> no SQL Editor do Supabase.
+            </p>
+          ) : (
+            <>
+              {periodos.length > 0 && (
+                <ol className="lista-periodos">
+                  {periodos.map((p, i) => (
+                    <li key={p.id}>
+                      <span className="ordem-botoes">
+                        <button className="botao-icone" aria-label="Subir" title="Subir" disabled={i === 0} onClick={() => moverPeriodo(i, -1)}>↑</button>
+                        <button className="botao-icone" aria-label="Descer" title="Descer" disabled={i === periodos.length - 1} onClick={() => moverPeriodo(i, 1)}>↓</button>
+                      </span>
+                      {editando?.id === p.id ? (
+                        <form className="periodo-form" onSubmit={(e) => { e.preventDefault(); salvarEdicao(); }}>
+                          <input className="campo ano" inputMode="numeric" value={editando.inicio} onChange={(e) => setEditando({ ...editando, inicio: e.target.value })} autoFocus aria-label="Ano inicial" />
+                          <span className="suave">até</span>
+                          <input className="campo ano" inputMode="numeric" value={editando.fim} onChange={(e) => setEditando({ ...editando, fim: e.target.value })} aria-label="Ano final" />
+                          <button className="botao pequeno principal">Salvar</button>
+                          <button type="button" className="botao pequeno discreto" onClick={() => setEditando(null)}>Cancelar</button>
+                        </form>
+                      ) : (
+                        <>
+                          <button className="periodo-nome" title="Ver as fotos deste período" onClick={() => setFiltro(p.id)}>
+                            {rotuloPeriodo(p)}
+                          </button>
+                          <span className="suave">{contagemPorPeriodo.get(p.id) ?? 0} foto{contagemPorPeriodo.get(p.id) === 1 ? '' : 's'}</span>
+                          <span className="espaco" />
+                          {apagarPeriodoId === p.id ? (
+                            <>
+                              <span className="suave">Apagar? As fotos continuam no álbum, sem período.</span>
+                              <button className="botao pequeno perigo" onClick={() => apagarPeriodo(p.id)}>Apagar</button>
+                              <button className="botao pequeno discreto" onClick={() => setApagarPeriodoId(null)}>Cancelar</button>
+                            </>
+                          ) : (
+                            <>
+                              <button className="botao pequeno discreto" onClick={() => setEditando({ id: p.id, inicio: String(p.anoInicio), fim: String(p.anoFim) })}>Editar</button>
+                              <button className="botao pequeno discreto" title="Apagar período" onClick={() => setApagarPeriodoId(p.id)}>✕</button>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              )}
+              <form className="periodo-form novo" onSubmit={criarPeriodo}>
+                <span>Novo período:</span>
+                <input className="campo ano" inputMode="numeric" placeholder="1990" value={novoInicio} onChange={(e) => setNovoInicio(e.target.value)} aria-label="Ano inicial" />
+                <span className="suave">até</span>
+                <input className="campo ano" inputMode="numeric" placeholder="1995" value={novoFim} onChange={(e) => setNovoFim(e.target.value)} aria-label="Ano final" />
+                <button className="botao pequeno principal" disabled={!novoInicio.trim()}>Criar</button>
+              </form>
+            </>
+          )}
+        </section>
+
         {/* FOTOS DO ÁLBUM */}
         <section className="acervo">
           <div className={`barra-acervo ${selecao.size ? 'com-selecao' : ''}`}>
             {selecao.size ? (
               <>
                 <strong>{selecao.size} selecionada{selecao.size === 1 ? '' : 's'}</strong>
-                <button className="botao pequeno discreto" onClick={() => setSelecao(new Set(fotos.map((f) => f.id)))}>
-                  Selecionar todas ({fotos.length})
+                <button className="botao pequeno discreto" onClick={() => setSelecao(new Set(visiveis.map((f) => f.id)))}>
+                  Selecionar todas ({visiveis.length})
                 </button>
                 <button className="botao pequeno discreto" onClick={() => setSelecao(new Set())}>Limpar seleção</button>
                 <span className="espaco" />
+                {periodos.length > 0 && (
+                  <select
+                    className="campo-select escuro"
+                    value=""
+                    disabled={movendo}
+                    onChange={(e) => e.target.value && moverSelecionadas(e.target.value)}
+                    aria-label="Colocar as selecionadas num período"
+                  >
+                    <option value="">{movendo ? 'Mudando…' : 'Colocar no período…'}</option>
+                    {periodos.map((p) => <option key={p.id} value={p.id}>{rotuloPeriodo(p)}</option>)}
+                    <option value="sem">sem período</option>
+                  </select>
+                )}
                 <button className="botao pequeno perigo" onClick={() => setConfirmando(true)}>
                   Apagar {selecao.size} foto{selecao.size === 1 ? '' : 's'}
                 </button>
@@ -617,7 +889,7 @@ export default function PainelEnvio() {
                 {fotos.length > 0 && (
                   <>
                     <span className="suave dica">Clique nas fotos para selecionar · Shift+clique seleciona várias</span>
-                    <button className="botao pequeno" onClick={() => setSelecao(new Set(fotos.map((f) => f.id)))}>
+                    <button className="botao pequeno" onClick={() => setSelecao(new Set(visiveis.map((f) => f.id)))}>
                       Selecionar todas
                     </button>
                   </>
@@ -626,13 +898,35 @@ export default function PainelEnvio() {
             )}
           </div>
 
+          {periodos.length > 0 && fotos.length > 0 && (
+            <div className="filtros" role="tablist" aria-label="Filtrar por período">
+              {[
+                { id: 'todas', nome: 'Todas', n: fotos.length },
+                ...periodos.map((p) => ({ id: p.id, nome: rotuloPeriodo(p), n: contagemPorPeriodo.get(p.id) ?? 0 })),
+                { id: 'sem', nome: 'Sem período', n: fotos.length - periodos.reduce((s, p) => s + (contagemPorPeriodo.get(p.id) ?? 0), 0) },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  role="tab"
+                  aria-selected={filtro === f.id}
+                  className={`filtro ${filtro === f.id ? 'ativo' : ''}`}
+                  onClick={() => { setFiltro(f.id); setSelecao(new Set()); ultimoCliqueRef.current = null; }}
+                >
+                  {f.nome} <span className="contador">{f.n}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {carregandoFotos ? (
             <p className="suave">Carregando fotos…</p>
           ) : fotos.length === 0 ? (
             <p className="suave vazio">Nenhuma foto ainda. Envie as primeiras aí em cima.</p>
+          ) : visiveis.length === 0 ? (
+            <p className="suave vazio">Nenhuma foto aqui ainda. Selecione fotos em &quot;Todas&quot; e use &quot;Colocar no período…&quot;.</p>
           ) : (
             <div className="grade">
-              {fotos.map((f, i) => (
+              {visiveis.map((f, i) => (
                 <div
                   key={f.id}
                   className={`item ${selecao.has(f.id) ? 'selecionada' : ''}`}
@@ -645,6 +939,7 @@ export default function PainelEnvio() {
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={f.miniaturaUrl} alt={f.nome} loading="lazy" draggable={false} />
                   <span className="marcador" aria-hidden="true">{selecao.has(f.id) ? '✓' : ''}</span>
+                  {f.periodoId && nomePeriodo.has(f.periodoId) && <span className="selo-periodo">{nomePeriodo.get(f.periodoId)}</span>}
                   <button
                     className="ampliar"
                     title="Ver maior"
@@ -736,10 +1031,12 @@ export default function PainelEnvio() {
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={fotoVisor.url} alt={fotoVisor.nome} onClick={(e) => e.stopPropagation()} />
           <button className="visor-fechar" aria-label="Fechar" onClick={() => setVisor(null)}>✕</button>
-          <button className="visor-nav ant" aria-label="Anterior" onClick={(e) => { e.stopPropagation(); setVisor((visor! - 1 + fotos.length) % fotos.length); }}>‹</button>
-          <button className="visor-nav prox" aria-label="Próxima" onClick={(e) => { e.stopPropagation(); setVisor((visor! + 1) % fotos.length); }}>›</button>
+          <button className="visor-nav ant" aria-label="Anterior" onClick={(e) => { e.stopPropagation(); setVisor((visor! - 1 + visiveis.length) % visiveis.length); }}>‹</button>
+          <button className="visor-nav prox" aria-label="Próxima" onClick={(e) => { e.stopPropagation(); setVisor((visor! + 1) % visiveis.length); }}>›</button>
           <p className="visor-legenda">
-            {fotoVisor.nome} · {fotoVisor.largura}×{fotoVisor.altura} · enviada em {formatoData.format(new Date(fotoVisor.criadaEm))} · {visor! + 1} de {fotos.length}
+            {fotoVisor.nome}
+            {fotoVisor.periodoId && nomePeriodo.has(fotoVisor.periodoId) && ` · ${nomePeriodo.get(fotoVisor.periodoId)}`}
+            {' · '}{fotoVisor.largura}×{fotoVisor.altura} · enviada em {formatoData.format(new Date(fotoVisor.criadaEm))} · {visor! + 1} de {visiveis.length}
           </p>
         </div>
       )}

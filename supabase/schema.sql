@@ -56,3 +56,26 @@ on conflict (id) do update
   set public = excluded.public,
       file_size_limit = excluded.file_size_limit,
       allowed_mime_types = excluded.allowed_mime_types;
+
+-- 4. Períodos (modo cronológico do mural). Cada período é um intervalo de anos,
+--    por exemplo 1990–1995; a coluna "ordem" guarda a sequência escolhida em /enviar.
+--    Cada foto pode pertencer a um período (ou a nenhum).
+create table if not exists public.periodos (
+  id          uuid primary key default gen_random_uuid(),
+  ano_inicio  integer not null check (ano_inicio between 1800 and 2200),
+  ano_fim     integer not null check (ano_fim between 1800 and 2200),
+  ordem       integer not null default 0,
+  criado_em   timestamptz not null default now(),
+  check (ano_fim >= ano_inicio)
+);
+
+alter table public.periodos enable row level security;
+grant select, insert, update, delete on table public.periodos to service_role;
+revoke all on table public.periodos from anon, authenticated;
+
+alter table public.fotos
+  add column if not exists periodo_id uuid references public.periodos (id) on delete set null;
+create index if not exists fotos_periodo_idx on public.fotos (periodo_id);
+
+-- Trocar o período de uma foto é um "update" na tabela de fotos.
+grant update on table public.fotos to service_role;
