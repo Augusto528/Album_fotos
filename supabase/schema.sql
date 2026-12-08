@@ -35,3 +35,24 @@ on conflict (id) do update
   set public = excluded.public,
       file_size_limit = excluded.file_size_limit,
       allowed_mime_types = excluded.allowed_mime_types;
+
+-- 3. Músicas do mural (opcional). Tabela e bucket "musicas", no mesmo esquema das fotos:
+--    leitura pública dos arquivos, escrita só pelo servidor.
+create table if not exists public.musicas (
+  id         uuid primary key,
+  extensao   text not null check (extensao in ('mp3', 'm4a', 'ogg')),
+  nome       text not null default '',
+  tamanho    bigint not null default 0,
+  criada_em  timestamptz not null default now()
+);
+
+alter table public.musicas enable row level security;
+grant select, insert, delete on table public.musicas to service_role;
+revoke all on table public.musicas from anon, authenticated;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('musicas', 'musicas', true, 52428800, array['audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/ogg'])
+on conflict (id) do update
+  set public = excluded.public,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;

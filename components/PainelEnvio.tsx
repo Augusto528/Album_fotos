@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { enviarArquivo, impressaoDigital, prepararFoto } from '@/lib/imagem';
-import type { EnvioPreparado, Foto } from '@/lib/tipos';
+import type { EnvioPreparado, Foto, Musica, MusicaPreparada } from '@/lib/tipos';
 
 type EstadoAcesso = 'carregando' | 'entrar' | 'ok' | 'sem-config';
 type EstadoItem = 'esperando' | 'verificando' | 'enviando' | 'ok' | 'repetida' | 'erro';
@@ -86,6 +86,10 @@ export default function PainelEnvio() {
   const [visor, setVisor] = useState<number | null>(null);
   const [arrastando, setArrastando] = useState(false);
   const [aviso, setAviso] = useState('');
+  const [musicas, setMusicas] = useState<Musica[]>([]);
+  const [enviandoMusica, setEnviandoMusica] = useState<{ nome: string; progresso: number } | null>(null);
+  const [apagarMusica, setApagarMusica] = useState<string | null>(null);
+  const entradaMusicas = useRef<HTMLInputElement>(null);
 
   const arquivosRef = useRef(new Map<string, File>());
   const pendentesRef = useRef<string[]>([]);
@@ -117,6 +121,62 @@ export default function PainelEnvio() {
       setCarregandoFotos(false);
     }
   }, [avisar]);
+
+  // ---------- Músicas ----------
+  const carregarMusicas = useCallback(async () => {
+    try {
+      setMusicas(await api<Musica[]>('/api/musicas'));
+    } catch {
+      setMusicas([]);
+    }
+  }, []);
+
+  async function enviarMusicas(lista: File[]) {
+    for (const arquivo of lista) {
+      const extensao = arquivo.name.split('.').pop()?.toLowerCase() ?? '';
+      if (!['mp3', 'm4a', 'ogg'].includes(extensao)) {
+        avisar(`${arquivo.name}: use arquivos MP3, M4A ou OGG.`);
+        continue;
+      }
+      if (arquivo.size > 50 * 1024 * 1024) {
+        avisar(`${arquivo.name}: maior que 50 MB.`);
+        continue;
+      }
+      try {
+        setEnviandoMusica({ nome: arquivo.name, progresso: 0 });
+        const { id, destino } = await api<MusicaPreparada>('/api/musicas/preparar', {
+          method: 'POST',
+          body: JSON.stringify({ extensao }),
+        });
+        await enviarArquivo(destino.url, arquivo, (f) => setEnviandoMusica({ nome: arquivo.name, progresso: f }), arquivo.name);
+        const musica = await api<Musica>('/api/musicas', {
+          method: 'POST',
+          body: JSON.stringify({ id, extensao, nome: arquivo.name, tamanho: arquivo.size }),
+        });
+        setMusicas((m) => [...m, musica]);
+      } catch (e) {
+        if (e instanceof NaoAutorizado) setAcesso('entrar');
+        avisar(`${arquivo.name}: ${(e as Error).message}`);
+      }
+    }
+    setEnviandoMusica(null);
+  }
+
+  async function removerMusica(id: string) {
+    try {
+      await api('/api/musicas', { method: 'DELETE', body: JSON.stringify({ ids: [id] }) });
+      setMusicas((m) => m.filter((x) => x.id !== id));
+    } catch (e) {
+      if (e instanceof NaoAutorizado) setAcesso('entrar');
+      else avisar((e as Error).message);
+    } finally {
+      setApagarMusica(null);
+    }
+  }
+
+  useEffect(() => {
+    if (acesso === 'ok') carregarMusicas();
+  }, [acesso, carregarMusicas]);
 
   useEffect(() => {
     api<{ precisaSenha: boolean; configurado: boolean; autorizado: boolean }>('/api/entrar')
@@ -596,6 +656,63 @@ export default function PainelEnvio() {
               ))}
             </div>
           )}
+        </section>
+        {/* MÚSICAS */}
+        <section className="musicas">
+          <div className="barra-musicas">
+            <h2>Músicas do mural <span className="contador">{musicas.length}</span></h2>
+            <span className="espaco" />
+            <button className="botao pequeno" onClick={() => entradaMusicas.current?.click()} disabled={Boolean(enviandoMusica)}>
+              Enviar músicas
+            </button>
+            <input
+              ref={entradaMusicas}
+              type="file"
+              accept=".mp3,.m4a,.ogg,audio/mpeg,audio/mp4,audio/ogg"
+              multiple
+              hidden
+              onChange={(e) => { enviarMusicas([...(e.target.files ?? [])]); e.target.value = ''; }}
+            />
+          </div>
+          <p className="suave texto-musicas">
+            {musicas.length
+              ? 'O mural toca estas músicas em ordem aleatória, com entrada e saída suaves. Para voltar à música ambiente, apague todas.'
+              : 'Sem músicas enviadas, o mural toca uma música ambiente calma, criada no próprio navegador (piano, caixinha de música e um leve chiado de disco). Para usar gravações, envie arquivos MP3, M4A ou OGG.'}
+          </p>
+          {enviandoMusica && (
+            <div className="enviando-musica">
+              <span>Enviando {enviandoMusica.nome}…</span>
+              <div className="barra-geral"><span style={{ width: `${enviandoMusica.progresso * 100}%` }} /></div>
+            </div>
+          )}
+          {musicas.length > 0 && (
+            <ul className="lista-musicas">
+              {musicas.map((m) => (
+                <li key={m.id}>
+                  <span className="item-nome" title={m.nome}>♪ {m.nome}</span>
+                  <span className="suave">{formatoTamanho(m.tamanho)}</span>
+                  <audio src={m.url} controls preload="none" />
+                  {apagarMusica === m.id ? (
+                    <>
+                      <button className="botao pequeno perigo" onClick={() => removerMusica(m.id)}>Apagar</button>
+                      <button className="botao pequeno discreto" onClick={() => setApagarMusica(null)}>Cancelar</button>
+                    </>
+                  ) : (
+                    <button className="botao pequeno discreto" title="Apagar música" onClick={() => setApagarMusica(m.id)}>✕</button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          <details className="dica-musicas">
+            <summary>Onde achar músicas calmas que podem ser usadas</summary>
+            <ul>
+              <li><strong>Musopen</strong> (musopen.org): gravações de música clássica em domínio público. Combinam com fotos antigas: Satie (Gymnopédies, Gnossiennes), Debussy (Clair de Lune, Rêverie), Chopin (Noturnos), Schumann (Träumerei).</li>
+              <li><strong>Wikimedia Commons</strong> (commons.wikimedia.org, categoria &quot;Audio files of classical music&quot;): muitas gravações em domínio público ou CC0. Confira a licença de cada arquivo.</li>
+              <li><strong>Pixabay Music</strong> (pixabay.com/music): busque por &quot;nostalgic piano&quot;, &quot;calm acoustic&quot;, &quot;memories&quot;. A licença da Pixabay permite usar sem pagar nem dar crédito.</li>
+            </ul>
+            <p className="suave">Evite músicas compradas ou de streaming: o site é público e quem abrir o mural ouve a música.</p>
+          </details>
         </section>
       </main>
 

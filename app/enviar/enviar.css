@@ -142,6 +142,19 @@ code { background: #efe7da; padding: 1px 6px; border-radius: 6px; }
 .grade .item:hover .ampliar, .ampliar:focus-visible { opacity: 1; }
 @media (hover: none) { .marcador, .ampliar { opacity: 1 !important; } }
 
+/* ---------- Músicas ---------- */
+.musicas { background: var(--papel); border: 1px solid var(--borda); border-radius: 16px; padding: 16px 18px; }
+.barra-musicas { display: flex; align-items: center; gap: 10px; }
+.barra-musicas h2 { margin: 0; font-size: 1.15rem; }
+.texto-musicas { margin: 8px 0 12px; font-size: .93rem; }
+.enviando-musica { font-size: .9rem; margin-bottom: 10px; }
+.lista-musicas { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.lista-musicas li { display: flex; align-items: center; gap: 12px; padding: 6px 0; border-bottom: 1px solid #f1ebe0; flex-wrap: wrap; }
+.lista-musicas audio { height: 32px; max-width: 260px; }
+.dica-musicas { font-size: .9rem; }
+.dica-musicas summary { cursor: pointer; color: var(--destaque-escuro); }
+.dica-musicas li { margin: 6px 0; }
+
 /* ---------- Modal ---------- */
 .modal-fundo { position: fixed; inset: 0; z-index: 100; background: rgba(20, 17, 15, .45); display: grid; place-items: center; padding: 20px; }
 .modal { width: min(420px, 100%); background: var(--papel); border-radius: 18px; padding: 24px; box-shadow: var(--sombra); }

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { type NextRequest } from 'next/server';
-import { arquivoLocal, tokenLocal, usandoSupabase } from '@/lib/repo';
+import { FORMATOS_MUSICA, arquivoLocal, tokenLocal, usandoSupabase } from '@/lib/repo';
 import { erro } from '@/lib/http';
 
 export const dynamic = 'force-dynamic';
@@ -23,7 +23,7 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
   try {
     const dados = await fs.readFile(r.arquivo);
     return new Response(new Uint8Array(dados), {
-      headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=31536000, immutable' },
+      headers: { 'Content-Type': FORMATOS_MUSICA[r.caminho.split('.').pop()!] ?? 'image/jpeg', 'Cache-Control': 'public, max-age=31536000, immutable' },
     });
   } catch {
     return erro('Não encontrado.', 404);
