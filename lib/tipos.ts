@@ -46,3 +46,17 @@ export interface EnvioPreparado {
   foto: DestinoEnvio;
   miniatura: DestinoEnvio;
 }
+
+/** Uma música enviada para tocar no mural. */
+export interface Musica {
+  id: string;
+  nome: string;
+  url: string;
+  tamanho: number;
+  criadaEm: string;
+}
+
+export interface MusicaPreparada {
+  id: string;
+  destino: DestinoEnvio;
+}

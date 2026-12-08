@@ -84,11 +84,16 @@ export async function prepararFoto(arquivo: File): Promise<FotoPreparada> {
 }
 
 /** Envia um arquivo para um endereço assinado (Supabase Storage ou modo local). */
-export function enviarArquivo(url: string, arquivo: Blob, aoProgredir?: (fracao: number) => void): Promise<void> {
+export function enviarArquivo(
+  url: string,
+  arquivo: Blob,
+  aoProgredir?: (fracao: number) => void,
+  nome = 'foto.jpg',
+): Promise<void> {
   return new Promise((ok, falha) => {
     const form = new FormData();
     form.append('cacheControl', '31536000');
-    form.append('', arquivo, 'foto.jpg');
+    form.append('', arquivo, nome);
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', url);
     xhr.setRequestHeader('x-upsert', 'false');

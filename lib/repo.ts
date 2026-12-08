@@ -12,9 +12,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { Cor, EnvioPreparado, Foto, NovaFoto } from './tipos';
+import type { Cor, EnvioPreparado, Foto, Musica, MusicaPreparada, NovaFoto } from './tipos';
 
 export const BUCKET = 'fotos';
+export const BUCKET_MUSICAS = 'musicas';
+
+/** Formatos de música aceitos: extensão → tipo. */
+export const FORMATOS_MUSICA: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  ogg: 'audio/ogg',
+};
 
 export class FotoRepetida extends Error {}
 
@@ -24,6 +32,17 @@ export interface Repo {
   registrar(nova: NovaFoto): Promise<Foto>;
   apagar(ids: string[]): Promise<number>;
   hashesExistentes(hashes: string[]): Promise<string[]>;
+  listarMusicas(): Promise<Musica[]>;
+  prepararMusica(extensao: string): Promise<MusicaPreparada>;
+  registrarMusica(id: string, extensao: string, nome: string, tamanho: number): Promise<Musica>;
+  apagarMusicas(ids: string[]): Promise<number>;
+}
+
+const caminhoMusica = (id: string, ext: string) => `musicas/${id}.${ext}`;
+
+function validarMusica(id: string, ext: string): void {
+  if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('id inválido');
+  if (!FORMATOS_MUSICA[ext]) throw new Error('formato de música inválido');
 }
 
 export function usandoSupabase(): boolean {
@@ -160,7 +179,68 @@ function supabaseRepo(): Repo {
       if (error) throw error;
       return data.map((d: { hash: string }) => d.hash);
     },
+
+    async listarMusicas() {
+      const { data, error } = await s.from('musicas').select('*').order('criada_em', { ascending: true });
+      if (error) throw error;
+      return (data as LinhaMusica[]).map((l) => ({
+        id: l.id,
+        nome: l.nome,
+        url: s.storage.from(BUCKET_MUSICAS).getPublicUrl(caminhoMusica(l.id, l.extensao)).data.publicUrl,
+        tamanho: l.tamanho,
+        criadaEm: l.criada_em,
+      }));
+    },
+
+    async prepararMusica(ext) {
+      const id = crypto.randomUUID();
+      validarMusica(id, ext);
+      const caminho = caminhoMusica(id, ext);
+      const { data, error } = await s.storage.from(BUCKET_MUSICAS).createSignedUploadUrl(caminho);
+      if (error) throw error;
+      return { id, destino: { caminho, url: data.signedUrl } };
+    },
+
+    async registrarMusica(id, ext, nome, tamanho) {
+      validarMusica(id, ext);
+      const { data, error } = await s
+        .from('musicas')
+        .insert({ id, extensao: ext, nome: nome.slice(0, 200), tamanho: Math.round(tamanho) })
+        .select()
+        .single();
+      if (error) throw error;
+      const l = data as LinhaMusica;
+      return {
+        id: l.id,
+        nome: l.nome,
+        url: s.storage.from(BUCKET_MUSICAS).getPublicUrl(caminhoMusica(l.id, l.extensao)).data.publicUrl,
+        tamanho: l.tamanho,
+        criadaEm: l.criada_em,
+      };
+    },
+
+    async apagarMusicas(ids) {
+      if (!ids.length) return 0;
+      const { data: linhas, error: e1 } = await s.from('musicas').select('id, extensao').in('id', ids);
+      if (e1) throw e1;
+      const arquivos = (linhas as { id: string; extensao: string }[]).map((l) => caminhoMusica(l.id, l.extensao));
+      if (arquivos.length) {
+        const { error: e2 } = await s.storage.from(BUCKET_MUSICAS).remove(arquivos);
+        if (e2) throw e2;
+      }
+      const { data, error } = await s.from('musicas').delete().in('id', ids).select('id');
+      if (error) throw error;
+      return data.length;
+    },
   };
+}
+
+interface LinhaMusica {
+  id: string;
+  extensao: string;
+  nome: string;
+  tamanho: number;
+  criada_em: string;
 }
 
 // ---------------------------------------------------------------- Local
@@ -179,7 +259,9 @@ export function tokenLocal(caminho: string): string {
 
 /** Resolve um caminho de arquivo do modo local, sem deixar sair da pasta .dados. */
 export function arquivoLocal(caminho: string): string | null {
-  if (!/^(fotos|miniaturas)\/[0-9a-f-]{36}\.jpg$/.test(caminho)) return null;
+  const foto = /^(fotos|miniaturas)\/[0-9a-f-]{36}\.jpg$/.test(caminho);
+  const musica = /^musicas\/[0-9a-f-]{36}\.(mp3|m4a|ogg)$/.test(caminho);
+  if (!foto && !musica) return null;
   return path.join(PASTA, 'arquivos', caminho);
 }
 
@@ -193,12 +275,14 @@ async function lerLocal(): Promise<LinhaLocal[]> {
   }
 }
 
-async function gravarLocal(linhas: LinhaLocal[]): Promise<void> {
+async function gravarJson(arquivo: string, dados: unknown): Promise<void> {
   await fs.mkdir(PASTA, { recursive: true });
-  const tmp = `${ARQUIVO_DB}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(linhas, null, 2));
-  await fs.rename(tmp, ARQUIVO_DB);
+  const tmp = `${arquivo}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(dados, null, 2));
+  await fs.rename(tmp, arquivo);
 }
+
+const gravarLocal = (linhas: LinhaLocal[]) => gravarJson(ARQUIVO_DB, linhas);
 
 // Uma fila simples para que gravações simultâneas não se atropelem.
 let filaLocal: Promise<unknown> = Promise.resolve();
@@ -274,5 +358,58 @@ function localRepo(): Repo {
       const existentes = new Set((await lerLocal()).map((l) => l.hash));
       return hashes.filter((h) => existentes.has(h));
     },
+
+    async listarMusicas() {
+      return (await lerMusicasLocal()).map(paraMusicaLocal);
+    },
+
+    async prepararMusica(ext) {
+      const id = crypto.randomUUID();
+      validarMusica(id, ext);
+      return { id, destino: destino(caminhoMusica(id, ext)) };
+    },
+
+    registrarMusica(id, ext, nome, tamanho) {
+      return emFila(async () => {
+        validarMusica(id, ext);
+        const linhas = await lerMusicasLocal();
+        const linha: LinhaMusica = { id, extensao: ext, nome: nome.slice(0, 200), tamanho, criada_em: new Date().toISOString() };
+        linhas.push(linha);
+        await gravarJson(ARQUIVO_MUSICAS, linhas);
+        return paraMusicaLocal(linha);
+      });
+    },
+
+    apagarMusicas(ids) {
+      return emFila(async () => {
+        const alvo = new Set(ids);
+        const linhas = await lerMusicasLocal();
+        const ficam = linhas.filter((l) => !alvo.has(l.id));
+        await gravarJson(ARQUIVO_MUSICAS, ficam);
+        for (const l of linhas.filter((l) => alvo.has(l.id))) {
+          const a = arquivoLocal(caminhoMusica(l.id, l.extensao));
+          if (a) await fs.rm(a, { force: true });
+        }
+        return linhas.length - ficam.length;
+      });
+    },
   };
 }
+
+const ARQUIVO_MUSICAS = path.join(PASTA, 'musicas.json');
+
+async function lerMusicasLocal(): Promise<LinhaMusica[]> {
+  try {
+    return JSON.parse(await fs.readFile(ARQUIVO_MUSICAS, 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
+const paraMusicaLocal = (l: LinhaMusica): Musica => ({
+  id: l.id,
+  nome: l.nome,
+  url: `/api/local/${caminhoMusica(l.id, l.extensao)}`,
+  tamanho: l.tamanho,
+  criadaEm: l.criada_em,
+});

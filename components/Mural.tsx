@@ -14,6 +14,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { aleatorio, escolherQuantidade, planejar, posicionar, type ItemLayout, type Plano, type Posicao } from '@/lib/layout';
 import { escura, mediaCores } from '@/lib/cores';
+import { Trilha } from '@/lib/trilha';
 import type { Cor } from '@/lib/tipos';
 
 interface FotoSorteada {
@@ -47,6 +48,16 @@ export default function Mural() {
   const muralRef = useRef<HTMLElement>(null);
   const camadasRef = useRef<(HTMLDivElement | null)[]>([]);
   const [vazio, setVazio] = useState(false);
+  const [controlesVisiveis, setControlesVisiveis] = useState(true);
+  const [somLigado, setSomLigado] = useState(false);
+  const [faixa, setFaixa] = useState('');
+  const sortearAgora = useRef<() => void>(() => {});
+  // Foto aberta em tela cheia: lista das fotos que estavam no mural e qual delas.
+  const [aberta, setAberta] = useState<{ urls: string[]; indice: number } | null>(null);
+  const abertaRef = useRef(aberta);
+  abertaRef.current = aberta;
+  const entrouEmTelaCheia = useRef(false);
+  const trilha = useRef<Trilha | null>(null);
 
   useEffect(() => {
     const mural = muralRef.current!;
@@ -95,7 +106,7 @@ export default function Mural() {
     }
 
     async function sortear() {
-      if (trocando || !vivo) return;
+      if (trocando || !vivo || abertaRef.current) return; // pausa enquanto uma foto está aberta
       trocando = true;
       try {
         const recentes = new Set(atuais.map((it) => it.foto.id));
@@ -137,7 +148,8 @@ export default function Mural() {
         const antigos = atuais;
         antigos.forEach((it, i) => {
           it.el.style.setProperty('--atraso', `${i * 90}ms`);
-          it.el.classList.remove('visivel');
+          it.el.classList.remove('visivel', 'assentada');
+          it.el.onclick = null;
           it.el.classList.add('saindo');
         });
         if (antigos.length) await esperar(900);
@@ -145,6 +157,7 @@ export default function Mural() {
         atuais = novos;
         novos.forEach((it, i) => {
           it.el.className = 'copia entrando';
+          it.el.onclick = () => abrirFoto(atuais.map((a) => a.foto.url), atuais.indexOf(it));
           it.el.style.setProperty('--giro', `${it.giro.toFixed(2)}deg`);
           it.el.style.setProperty('--atraso', `${i * 240}ms`);
           it.el.style.zIndex = String(i + 1);
@@ -158,6 +171,8 @@ export default function Mural() {
             it.el.classList.add('visivel');
           }),
         );
+        // Depois de entrar, a foto responde mais rápido ao mouse (sem o atraso da entrada).
+        setTimeout(() => novos.forEach((it) => it.el.classList.contains('visivel') && it.el.classList.add('assentada')), 3200);
         setTimeout(() => antigos.forEach((it) => it.el.remove()), 1400);
       } catch (e) {
         console.warn('Falha ao sortear fotos:', e);
@@ -171,27 +186,52 @@ export default function Mural() {
       clearInterval(timer);
       timer = setInterval(sortear, intervalo);
     };
+    sortearAgora.current = () => {
+      sortear();
+      reagendar();
+    };
 
     const telaCheia = () => {
       if (document.fullscreenElement) document.exitFullscreen();
       else document.documentElement.requestFullscreen?.().catch(() => {});
     };
     const aoTeclar = (e: KeyboardEvent) => {
+      if (abertaRef.current) {
+        if (e.key === 'Escape') fecharFoto();
+        if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); moverFoto(1); }
+        if (e.key === 'ArrowLeft') moverFoto(-1);
+        return;
+      }
       if (e.key === ' ' || e.key === 'ArrowRight') {
         e.preventDefault();
         sortear();
         reagendar();
       }
       if (e.key === 'f' || e.key === 'F') telaCheia();
+      if (e.key === 'm' || e.key === 'M') alternarSom();
+      if ((e.key === 'n' || e.key === 'N') && trilha.current?.tocando) trilha.current.proxima();
     };
 
-    // Esconde o cursor quando o mouse fica parado.
+    // Esconde o cursor e os botões quando o mouse fica parado.
     let timerMouse: ReturnType<typeof setTimeout>;
     const aoMover = () => {
       document.body.classList.remove('sem-mouse');
+      setControlesVisiveis(true);
       clearTimeout(timerMouse);
-      timerMouse = setTimeout(() => document.body.classList.add('sem-mouse'), 2500);
+      timerMouse = setTimeout(() => {
+        document.body.classList.add('sem-mouse');
+        setControlesVisiveis(false);
+      }, 3000);
     };
+    aoMover();
+
+    // Se a pessoa deixou o som ligado da última vez, ele volta no primeiro clique ou tecla
+    // (os navegadores não deixam tocar som antes disso).
+    const religar = () => {
+      if (localStorage.getItem('albumSom') === '1' && !trilha.current?.tocando) alternarSom();
+    };
+    window.addEventListener('pointerdown', religar, { once: true });
+    window.addEventListener('keydown', religar, { once: true });
 
     // Ao mudar o tamanho da janela, refaz a arrumação das fotos que estão na tela.
     let timerResize: ReturnType<typeof setTimeout>;
@@ -202,9 +242,18 @@ export default function Mural() {
       }, 150);
     };
 
+    // Se a pessoa sair da tela cheia pelo navegador (Esc), fecha a foto também.
+    const aoMudarTelaCheia = () => {
+      if (!document.fullscreenElement && entrouEmTelaCheia.current && abertaRef.current) fecharFoto();
+    };
+    document.addEventListener('fullscreenchange', aoMudarTelaCheia);
     window.addEventListener('keydown', aoTeclar);
-    window.addEventListener('dblclick', telaCheia);
+    const aoClicarDuas = (e: MouseEvent) => {
+      if (!(e.target as Element).closest?.('.controles')) telaCheia();
+    };
+    window.addEventListener('dblclick', aoClicarDuas);
     window.addEventListener('mousemove', aoMover);
+    window.addEventListener('touchstart', aoMover);
     window.addEventListener('resize', aoRedimensionar);
     sortear();
 
@@ -214,12 +263,63 @@ export default function Mural() {
       clearTimeout(timerMouse);
       clearTimeout(timerResize);
       window.removeEventListener('keydown', aoTeclar);
-      window.removeEventListener('dblclick', telaCheia);
+      document.removeEventListener('fullscreenchange', aoMudarTelaCheia);
+      window.removeEventListener('dblclick', aoClicarDuas);
       window.removeEventListener('mousemove', aoMover);
+      window.removeEventListener('touchstart', aoMover);
+      window.removeEventListener('pointerdown', religar);
+      window.removeEventListener('keydown', religar);
+      trilha.current?.desligar();
       window.removeEventListener('resize', aoRedimensionar);
       mural.replaceChildren();
     };
   }, []);
+
+  // ---------- Foto em tela cheia ----------
+  function abrirFoto(urls: string[], indice: number) {
+    if (indice < 0) return;
+    setAberta({ urls, indice });
+    // Ocupa a tela toda de verdade (como um vídeo em tela cheia), se ainda não estiver.
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().then(() => { entrouEmTelaCheia.current = true; }).catch(() => {});
+    }
+  }
+
+  function fecharFoto() {
+    setAberta(null);
+    if (entrouEmTelaCheia.current && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    entrouEmTelaCheia.current = false;
+  }
+
+  function moverFoto(d: number) {
+    setAberta((a) => (a ? { ...a, indice: (a.indice + d + a.urls.length) % a.urls.length } : a));
+  }
+
+  // ---------- Som ----------
+  const timerFaixa = useRef<ReturnType<typeof setTimeout>>(undefined);
+  function mostrarFaixa(nome: string) {
+    setFaixa(nome);
+    clearTimeout(timerFaixa.current);
+    timerFaixa.current = setTimeout(() => setFaixa(''), 6000);
+  }
+
+  // Declarada com function para poder ser usada dentro do useEffect acima.
+  function alternarSom() {
+    if (!trilha.current) {
+      trilha.current = new Trilha();
+      trilha.current.aoTrocarFaixa = mostrarFaixa;
+    }
+    const t = trilha.current;
+    if (t.tocando) {
+      t.desligar();
+      setSomLigado(false);
+      localStorage.setItem('albumSom', '0');
+    } else {
+      t.ligar();
+      setSomLigado(true);
+      localStorage.setItem('albumSom', '1');
+    }
+  }
 
   return (
     <>
@@ -230,6 +330,46 @@ export default function Mural() {
       </div>
       <main ref={muralRef} className="mural" aria-live="polite" />
       {vazio && <p className="vazio">Ainda não há fotos no álbum.</p>}
+
+      <div className={`controles ${controlesVisiveis ? 'visiveis' : ''}`}>
+        <button title="Sortear outras fotos (espaço)" aria-label="Sortear outras fotos" onClick={() => sortearAgora.current()}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4.5h-4.5" /></svg>
+        </button>
+        <button
+          title={somLigado ? 'Desligar a música (M)' : 'Ligar a música (M)'}
+          aria-label={somLigado ? 'Desligar a música' : 'Ligar a música'}
+          aria-pressed={somLigado}
+          onClick={alternarSom}
+        >
+          {somLigado ? (
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" /></svg>
+          ) : (
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path d="M16 9.5l5 5M21 9.5l-5 5" /></svg>
+          )}
+        </button>
+        {somLigado && (
+          <button title="Próxima música (N)" aria-label="Próxima música" onClick={() => trilha.current?.proxima()}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l8 6-8 6zM17 6v12" /></svg>
+          </button>
+        )}
+      </div>
+      {faixa && <p className="faixa" aria-live="polite">♪ {faixa}</p>}
+
+      {aberta && (
+        <div className="foto-aberta" onClick={fecharFoto} role="dialog" aria-label="Foto em tela cheia">
+          {/* fundo: a própria foto, desfocada, para preencher a tela toda */}
+          <div className="foto-aberta-fundo" style={{ backgroundImage: `url("${aberta.urls[aberta.indice]}")` }} />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img key={aberta.urls[aberta.indice]} src={aberta.urls[aberta.indice]} alt="" />
+          {aberta.urls.length > 1 && (
+            <>
+              <button className="foto-nav ant" aria-label="Foto anterior" onClick={(e) => { e.stopPropagation(); moverFoto(-1); }}>‹</button>
+              <button className="foto-nav prox" aria-label="Próxima foto" onClick={(e) => { e.stopPropagation(); moverFoto(1); }}>›</button>
+            </>
+          )}
+          <button className="foto-fechar" aria-label="Fechar" onClick={(e) => { e.stopPropagation(); fecharFoto(); }}>✕</button>
+        </div>
+      )}
     </>
   );
 }
