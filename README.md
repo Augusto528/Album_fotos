@@ -7,12 +7,15 @@ Um mural para fotos antigas de família. A página principal mostra **só as fot
 ### Mural: `http://localhost:3000/`
 
 - Mostra apenas as fotos, sem botões nem menus. Ideal para deixar numa TV, monitor ou tablet.
-- A cada 15 segundos sorteia **4 fotos** novas, evitando repetir as que acabaram de aparecer.
+- A cada 15 segundos sorteia fotos novas, evitando repetir as que acabaram de aparecer.
+- **A quantidade muda a cada sorteio** (normalmente de 3 a 6; de 2 a 4 em celular em pé). O mural testa várias combinações das fotos sorteadas e escolhe uma quantidade que o formato delas permite: fotos que ficam grandes juntas vêm em menor número, fotos que se encaixam bem vêm em maior número.
 - Respeita as **dimensões de cada foto** (retrato, paisagem, quadrada, panorâmica). O tamanho na tela também varia um pouco a cada sorteio, e a arrumação (uma, duas ou mais linhas) muda de vez em quando.
 - Cada foto ganha borda de papel, sombra e um leve giro, como uma cópia antiga.
+- **O fundo acompanha as cores das fotos**: o mural tira a cor de cada foto e pinta o fundo com versões escuras e suaves dessas cores, mudando devagar a cada sorteio. Fotos em preto e branco ou sépia deixam o fundo num marrom acinzentado quente.
+- **Espaçamento equilibrado**: o espaço que sobra é repartido entre as fotos, sem apertar nem deixar buracos grandes.
 - Atalhos: **espaço** ou **→** sorteia na hora, **F** ou clique duplo entra em tela cheia. O cursor some quando o mouse fica parado.
 - Dá para ajustar pela URL:
-  - `/?n=3` muda a quantidade de fotos por sorteio (1 a 12)
+  - `/?n=3` fixa a quantidade de fotos por sorteio (1 a 12), em vez de variar
   - `/?intervalo=30` muda o tempo entre sorteios, em segundos
   - os dois juntos: `/?n=5&intervalo=20`
 
@@ -61,7 +64,8 @@ Exemplo: `ALBUM_SENHA=minhasenha npm start`
 
 - **Servidor** (`server.js`): Node.js + Express. As fotos são salvas em disco com nome aleatório e os dados de cada uma (nome original, data, tamanho) num arquivo JSON. Sem banco de dados para instalar.
 - **Sorteio**: o endpoint `/api/aleatorias?n=4` embaralha todas as fotos com o algoritmo Fisher-Yates (usando aleatoriedade criptográfica) e devolve as primeiras `n`, então nunca repete foto no mesmo sorteio. O mural manda junto as fotos da rodada anterior em `excluir`, que só voltam se faltar foto.
-- **Arrumação**: o mural (`public/mural.js`) carrega cada foto para saber suas dimensões, distribui as fotos em linhas mantendo a proporção de cada uma e sorteia uma das arrumações que aproveitam bem a tela.
+- **Arrumação**: o mural (`public/mural.js`) pede 10 fotos candidatas, carrega cada uma para saber suas dimensões e, para cada quantidade possível, testa combinações e divisões em linhas mantendo a proporção de cada foto. Cada arrumação ganha uma nota pela área de tela que as fotos ocupam, perdendo pontos se ficar apertada (mais de ~62% da tela) ou se uma foto ficar minúscula. Entre as boas, sorteia uma.
+- **Cores do fundo**: cada foto é reduzida a 24×24 pixels num canvas para tirar a cor média (pixels com mais cor pesam mais). O fundo usa essas cores bem escurecidas e com saturação limitada.
 - **Interface** (`public/`): HTML, CSS e JavaScript puros, sem etapa de build. `index.html` + `mural.js` são o mural; `enviar.html` + `enviar.js` são a página de envio.
 
 ### API
