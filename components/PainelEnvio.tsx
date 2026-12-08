@@ -1,0 +1,634 @@
+'use client';
+
+// Página de envio e organização das fotos (protegida por senha).
+//
+// - Envio em massa: arraste várias fotos ou uma pasta inteira, escolha arquivos ou pasta,
+//   ou cole (Ctrl+V). As fotos vão 3 por vez, direto para o armazenamento, e as que já
+//   estão no álbum são puladas automaticamente.
+// - Exclusão em massa: clique para selecionar (Shift+clique seleciona um intervalo),
+//   "Selecionar todas", e apague todas as selecionadas de uma vez.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { enviarArquivo, impressaoDigital, prepararFoto } from '@/lib/imagem';
+import type { EnvioPreparado, Foto } from '@/lib/tipos';
+
+type EstadoAcesso = 'carregando' | 'entrar' | 'ok' | 'sem-config';
+type EstadoItem = 'esperando' | 'verificando' | 'enviando' | 'ok' | 'repetida' | 'erro';
+
+interface ItemFila {
+  chave: string;
+  nome: string;
+  estado: EstadoItem;
+  progresso: number;
+  erro?: string;
+}
+
+const ENVIOS_SIMULTANEOS = 3;
+const LOTE = 9;
+const EXTENSOES = /\.(jpe?g|png|webp|gif|avif|heic|heif|bmp|tiff?)$/i;
+
+class NaoAutorizado extends Error {}
+
+async function api<T>(url: string, opcoes?: RequestInit): Promise<T> {
+  const r = await fetch(url, {
+    ...opcoes,
+    headers: { 'Content-Type': 'application/json', ...(opcoes?.headers ?? {}) },
+  });
+  const corpo = await r.json().catch(() => ({}));
+  if (r.status === 401) throw new NaoAutorizado(corpo.erro ?? 'Entre com a senha.');
+  if (!r.ok) throw Object.assign(new Error(corpo.erro ?? `Erro ${r.status}`), { status: r.status });
+  return corpo as T;
+}
+
+// Lê arquivos de pastas arrastadas (inclusive subpastas).
+async function lerItensArrastados(itens: DataTransferItemList): Promise<File[]> {
+  const entradas = [...itens]
+    .map((i) => (i.kind === 'file' ? i.webkitGetAsEntry?.() : null))
+    .filter((e): e is FileSystemEntry => Boolean(e));
+  if (!entradas.length) return [];
+  const arquivos: File[] = [];
+  const visitar = async (e: FileSystemEntry): Promise<void> => {
+    if (e.isFile) {
+      arquivos.push(await new Promise<File>((ok, falha) => (e as FileSystemFileEntry).file(ok, falha)));
+    } else if (e.isDirectory) {
+      const leitor = (e as FileSystemDirectoryEntry).createReader();
+      for (;;) {
+        const lote = await new Promise<FileSystemEntry[]>((ok, falha) => leitor.readEntries(ok, falha));
+        if (!lote.length) break;
+        for (const filho of lote) await visitar(filho);
+      }
+    }
+  };
+  for (const e of entradas) await visitar(e);
+  return arquivos;
+}
+
+const formatoTamanho = (bytes: number) =>
+  bytes >= 1024 ** 3
+    ? `${(bytes / 1024 ** 3).toFixed(2)} GB`
+    : bytes >= 1024 ** 2
+      ? `${(bytes / 1024 ** 2).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+
+const formatoData = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short', year: 'numeric' });
+
+export default function PainelEnvio() {
+  const [acesso, setAcesso] = useState<EstadoAcesso>('carregando');
+  const [precisaSenha, setPrecisaSenha] = useState(true);
+  const [senha, setSenha] = useState('');
+  const [erroSenha, setErroSenha] = useState('');
+  const [fotos, setFotos] = useState<Foto[]>([]);
+  const [carregandoFotos, setCarregandoFotos] = useState(true);
+  const [fila, setFila] = useState<ItemFila[]>([]);
+  const [selecao, setSelecao] = useState<Set<string>>(new Set());
+  const [confirmando, setConfirmando] = useState(false);
+  const [apagando, setApagando] = useState(false);
+  const [visor, setVisor] = useState<number | null>(null);
+  const [arrastando, setArrastando] = useState(false);
+  const [aviso, setAviso] = useState('');
+
+  const arquivosRef = useRef(new Map<string, File>());
+  const pendentesRef = useRef<string[]>([]);
+  const rodandoRef = useRef(false);
+  const hashesRef = useRef(new Set<string>());
+  const ultimoCliqueRef = useRef<number | null>(null);
+  const entradaArquivos = useRef<HTMLInputElement>(null);
+  const entradaPasta = useRef<HTMLInputElement>(null);
+
+  const avisar = useCallback((msg: string) => {
+    setAviso(msg);
+    setTimeout(() => setAviso((a) => (a === msg ? '' : a)), 4000);
+  }, []);
+
+  const atualizarItem = useCallback((chave: string, mudanca: Partial<ItemFila>) => {
+    setFila((f) => f.map((i) => (i.chave === chave ? { ...i, ...mudanca } : i)));
+  }, []);
+
+  // ---------- Acesso ----------
+  const carregarFotos = useCallback(async () => {
+    try {
+      const lista = await api<Foto[]>('/api/fotos');
+      setFotos(lista);
+      hashesRef.current = new Set(lista.map((f) => f.hash));
+    } catch (e) {
+      if (e instanceof NaoAutorizado) setAcesso('entrar');
+      else avisar((e as Error).message);
+    } finally {
+      setCarregandoFotos(false);
+    }
+  }, [avisar]);
+
+  useEffect(() => {
+    api<{ precisaSenha: boolean; configurado: boolean; autorizado: boolean }>('/api/entrar')
+      .then((r) => {
+        setPrecisaSenha(r.precisaSenha);
+        if (!r.configurado) setAcesso('sem-config');
+        else if (r.autorizado) {
+          setAcesso('ok');
+          carregarFotos();
+        } else setAcesso('entrar');
+      })
+      .catch(() => setAcesso('entrar'));
+  }, [carregarFotos]);
+
+  async function entrar(e: React.FormEvent) {
+    e.preventDefault();
+    setErroSenha('');
+    try {
+      await api('/api/entrar', { method: 'POST', body: JSON.stringify({ senha }) });
+      setSenha('');
+      setAcesso('ok');
+      carregarFotos();
+      if (pendentesRef.current.length) processarFila();
+    } catch (err) {
+      setErroSenha((err as Error).message);
+    }
+  }
+
+  async function sair() {
+    await api('/api/entrar', { method: 'DELETE' }).catch(() => {});
+    setFotos([]);
+    setSelecao(new Set());
+    setAcesso('entrar');
+  }
+
+  // ---------- Fila de envio ----------
+  const adicionarArquivos = useCallback((lista: File[]) => {
+    const imagens = lista.filter((f) => f.type.startsWith('image/') || EXTENSOES.test(f.name));
+    const ignorados = lista.length - imagens.length;
+    if (!imagens.length) {
+      avisar(ignorados ? 'Nenhuma imagem encontrada nos arquivos escolhidos.' : 'Nenhum arquivo escolhido.');
+      return;
+    }
+    const novos = imagens.map((arquivo) => {
+      const chave = crypto.randomUUID();
+      arquivosRef.current.set(chave, arquivo);
+      return { chave, nome: arquivo.webkitRelativePath || arquivo.name, estado: 'esperando' as const, progresso: 0 };
+    });
+    setFila((f) => [...f, ...novos]);
+    pendentesRef.current.push(...novos.map((n) => n.chave));
+    if (ignorados) avisar(`${ignorados} arquivo(s) que não são imagens foram ignorados.`);
+    processarFila();
+    // processarFila é estável o bastante: usa só refs e setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [avisar]);
+
+  async function processarFila() {
+    if (rodandoRef.current) return;
+    rodandoRef.current = true;
+    try {
+      while (pendentesRef.current.length) {
+        const lote = pendentesRef.current.splice(0, LOTE);
+        try {
+          await processarLote(lote);
+        } catch (e) {
+          if (e instanceof NaoAutorizado) {
+            // Volta o lote para a fila; continua depois que a pessoa entrar de novo.
+            pendentesRef.current.unshift(...lote);
+            setFila((f) => f.map((i) => (lote.includes(i.chave) ? { ...i, estado: 'esperando', progresso: 0 } : i)));
+            setAcesso('entrar');
+            return;
+          }
+          for (const chave of lote) atualizarItem(chave, { estado: 'erro', erro: (e as Error).message });
+        }
+      }
+    } finally {
+      rodandoRef.current = false;
+    }
+  }
+
+  async function processarLote(chaves: string[]) {
+    // 1. Impressão digital de cada arquivo, para pular fotos repetidas.
+    const hashes = new Map<string, string>();
+    for (const chave of chaves) {
+      atualizarItem(chave, { estado: 'verificando', erro: undefined });
+      hashes.set(chave, await impressaoDigital(arquivosRef.current.get(chave)!));
+    }
+    const { existentes } = await api<{ existentes: string[] }>('/api/fotos/existentes', {
+      method: 'POST',
+      body: JSON.stringify({ hashes: [...new Set(hashes.values())] }),
+    });
+    const jaTem = new Set([...existentes, ...hashesRef.current]);
+    const vaoSubir: string[] = [];
+    for (const chave of chaves) {
+      const h = hashes.get(chave)!;
+      if (jaTem.has(h)) {
+        atualizarItem(chave, { estado: 'repetida', progresso: 1 });
+        arquivosRef.current.delete(chave);
+      } else {
+        jaTem.add(h); // a mesma foto duas vezes na mesma leva também conta como repetida
+        vaoSubir.push(chave);
+      }
+    }
+    if (!vaoSubir.length) return;
+
+    // 2. Endereços assinados para enviar direto ao armazenamento.
+    const destinos = await api<EnvioPreparado[]>('/api/fotos/preparar', {
+      method: 'POST',
+      body: JSON.stringify({ quantidade: vaoSubir.length }),
+    });
+
+    // 3. Prepara e envia, algumas por vez.
+    let proxima = 0;
+    const trabalhador = async () => {
+      while (proxima < vaoSubir.length) {
+        const i = proxima++;
+        await enviarUma(vaoSubir[i], destinos[i], hashes.get(vaoSubir[i])!);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(ENVIOS_SIMULTANEOS, vaoSubir.length) }, trabalhador));
+  }
+
+  async function enviarUma(chave: string, destino: EnvioPreparado, hash: string) {
+    const arquivo = arquivosRef.current.get(chave)!;
+    try {
+      atualizarItem(chave, { estado: 'enviando', progresso: 0.03 });
+      const p = await prepararFoto(arquivo);
+      await enviarArquivo(destino.miniatura.url, p.miniatura);
+      atualizarItem(chave, { progresso: 0.1 });
+      await enviarArquivo(destino.foto.url, p.foto, (f) => atualizarItem(chave, { progresso: 0.1 + f * 0.85 }));
+      const foto = await api<Foto>('/api/fotos', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: destino.id,
+          nome: arquivo.name,
+          largura: p.largura,
+          altura: p.altura,
+          cor: p.cor,
+          tamanho: p.foto.size,
+          hash,
+          dataFoto: arquivo.lastModified ? new Date(arquivo.lastModified).toISOString() : null,
+        }),
+      });
+      hashesRef.current.add(hash);
+      setFotos((f) => [foto, ...f]);
+      atualizarItem(chave, { estado: 'ok', progresso: 1 });
+      arquivosRef.current.delete(chave);
+    } catch (e) {
+      if (e instanceof NaoAutorizado) throw e;
+      const status = (e as { status?: number }).status;
+      if (status === 409) {
+        atualizarItem(chave, { estado: 'repetida', progresso: 1 });
+        arquivosRef.current.delete(chave);
+      } else {
+        atualizarItem(chave, { estado: 'erro', erro: (e as Error).message });
+      }
+    }
+  }
+
+  function tentarDeNovo() {
+    const comErro = fila.filter((i) => i.estado === 'erro' && arquivosRef.current.has(i.chave)).map((i) => i.chave);
+    if (!comErro.length) return;
+    setFila((f) => f.map((i) => (comErro.includes(i.chave) ? { ...i, estado: 'esperando', progresso: 0, erro: undefined } : i)));
+    pendentesRef.current.push(...comErro);
+    processarFila();
+  }
+
+  function limparConcluidos() {
+    setFila((f) => f.filter((i) => !['ok', 'repetida'].includes(i.estado)));
+  }
+
+  // Arrastar e colar em qualquer lugar da página.
+  useEffect(() => {
+    if (acesso !== 'ok') return;
+    const aoColar = (e: ClipboardEvent) => {
+      const arquivos = [...(e.clipboardData?.files ?? [])];
+      if (arquivos.length) adicionarArquivos(arquivos);
+    };
+    let contador = 0;
+    const entrou = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      contador++;
+      setArrastando(true);
+    };
+    const saiu = () => {
+      contador = Math.max(0, contador - 1);
+      if (!contador) setArrastando(false);
+    };
+    const sobre = (e: DragEvent) => e.preventDefault();
+    const soltou = async (e: DragEvent) => {
+      e.preventDefault();
+      contador = 0;
+      setArrastando(false);
+      if (!e.dataTransfer) return;
+      const daPasta = await lerItensArrastados(e.dataTransfer.items).catch(() => []);
+      adicionarArquivos(daPasta.length ? daPasta : [...e.dataTransfer.files]);
+    };
+    window.addEventListener('paste', aoColar);
+    window.addEventListener('dragenter', entrou);
+    window.addEventListener('dragleave', saiu);
+    window.addEventListener('dragover', sobre);
+    window.addEventListener('drop', soltou);
+    return () => {
+      window.removeEventListener('paste', aoColar);
+      window.removeEventListener('dragenter', entrou);
+      window.removeEventListener('dragleave', saiu);
+      window.removeEventListener('dragover', sobre);
+      window.removeEventListener('drop', soltou);
+    };
+  }, [acesso, adicionarArquivos]);
+
+  // ---------- Seleção e exclusão ----------
+  function clicarFoto(i: number, e: React.MouseEvent) {
+    const id = fotos[i].id;
+    const anterior = ultimoCliqueRef.current;
+    const intervalo = e.shiftKey && anterior !== null;
+    setSelecao((atual) => {
+      const nova = new Set(atual);
+      if (intervalo) {
+        const [a, b] = [anterior, i].sort((x, y) => x - y);
+        const marcar = !atual.has(id);
+        for (let j = a; j <= b; j++) {
+          if (marcar) nova.add(fotos[j].id);
+          else nova.delete(fotos[j].id);
+        }
+      } else if (nova.has(id)) nova.delete(id);
+      else nova.add(id);
+      return nova;
+    });
+    ultimoCliqueRef.current = i;
+  }
+
+  async function apagarSelecionadas() {
+    const ids = [...selecao];
+    setApagando(true);
+    try {
+      let apagadas = 0;
+      for (let i = 0; i < ids.length; i += 200) {
+        const r = await api<{ apagadas: number }>('/api/fotos', {
+          method: 'DELETE',
+          body: JSON.stringify({ ids: ids.slice(i, i + 200) }),
+        });
+        apagadas += r.apagadas;
+      }
+      const removidas = new Set(ids);
+      setFotos((f) => {
+        for (const foto of f) if (removidas.has(foto.id)) hashesRef.current.delete(foto.hash);
+        return f.filter((foto) => !removidas.has(foto.id));
+      });
+      setSelecao(new Set());
+      avisar(`${apagadas} foto${apagadas === 1 ? '' : 's'} apagada${apagadas === 1 ? '' : 's'}.`);
+    } catch (e) {
+      if (e instanceof NaoAutorizado) setAcesso('entrar');
+      else avisar((e as Error).message);
+    } finally {
+      setApagando(false);
+      setConfirmando(false);
+    }
+  }
+
+  // Teclado: Esc fecha o visor/limpa a seleção, setas navegam no visor, Ctrl+A seleciona todas.
+  useEffect(() => {
+    const aoTeclar = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      if (visor !== null) {
+        if (e.key === 'Escape') setVisor(null);
+        if (e.key === 'ArrowRight') setVisor((v) => (v! + 1) % fotos.length);
+        if (e.key === 'ArrowLeft') setVisor((v) => (v! - 1 + fotos.length) % fotos.length);
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (confirmando) setConfirmando(false);
+        else setSelecao(new Set());
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && fotos.length) {
+        e.preventDefault();
+        setSelecao(new Set(fotos.map((f) => f.id)));
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selecao.size && !confirmando) setConfirmando(true);
+    };
+    window.addEventListener('keydown', aoTeclar);
+    return () => window.removeEventListener('keydown', aoTeclar);
+  }, [visor, fotos, selecao, confirmando]);
+
+  // ---------- Resumo da fila ----------
+  const resumo = useMemo(() => {
+    const conta = (estado: EstadoItem) => fila.filter((i) => i.estado === estado).length;
+    const total = fila.length;
+    const prontas = conta('ok') + conta('repetida') + conta('erro');
+    const progresso = total ? fila.reduce((s, i) => s + (i.estado === 'erro' ? 1 : i.progresso), 0) / total : 0;
+    const emAndamento = prontas < total;
+    return { total, prontas, ok: conta('ok'), repetidas: conta('repetida'), erros: conta('erro'), progresso: emAndamento ? progresso : 1, emAndamento };
+  }, [fila]);
+
+  const espacoUsado = useMemo(() => fotos.reduce((s, f) => s + f.tamanho, 0), [fotos]);
+
+  // ---------- Telas ----------
+  if (acesso === 'carregando') return <main className="centro"><p className="suave">Carregando…</p></main>;
+
+  if (acesso === 'sem-config') {
+    return (
+      <main className="centro">
+        <div className="cartao">
+          <h1 className="marca">Álbum de fotos</h1>
+          <p>O servidor ainda não tem a senha do álbum configurada.</p>
+          <p className="suave">Defina a variável de ambiente <code>ALBUM_SENHA</code> (na Vercel: Settings → Environment Variables) e publique de novo.</p>
+        </div>
+      </main>
+    );
+  }
+
+  if (acesso === 'entrar') {
+    return (
+      <main className="centro">
+        <form className="cartao" onSubmit={entrar}>
+          <h1 className="marca">Álbum de fotos</h1>
+          <p className="suave">{precisaSenha ? 'Digite a senha para enviar ou apagar fotos.' : 'Entrar'}</p>
+          <input
+            type="password"
+            className="campo"
+            value={senha}
+            onChange={(e) => setSenha(e.target.value)}
+            placeholder="Senha do álbum"
+            autoFocus
+            autoComplete="current-password"
+          />
+          {erroSenha && <p className="erro-texto">{erroSenha}</p>}
+          <button className="botao principal largo" disabled={!senha}>Entrar</button>
+          {resumo.emAndamento && <p className="suave">Seus envios continuam depois que você entrar.</p>}
+        </form>
+      </main>
+    );
+  }
+
+  const fotoVisor = visor !== null ? fotos[visor] : null;
+
+  return (
+    <>
+      <header className="topo">
+        <h1 className="marca">Álbum de fotos <span className="marca-sub">· gerenciar</span></h1>
+        <div className="topo-acoes">
+          <a className="botao" href="/" target="_blank" rel="noopener">Ver o mural ↗</a>
+          {precisaSenha && <button className="botao discreto" onClick={sair}>Sair</button>}
+        </div>
+      </header>
+
+      <main className="conteudo">
+        {/* ENVIO */}
+        <section className={`zona ${arrastando ? 'arrastando' : ''}`}>
+          <span className="zona-icone">⬆</span>
+          <span className="zona-titulo">Arraste fotos ou pastas para cá</span>
+          <span className="zona-sub">pode mandar muitas de uma vez · também dá para colar (Ctrl+V)</span>
+          <div className="zona-botoes">
+            <button className="botao principal" onClick={() => entradaArquivos.current?.click()}>Escolher fotos</button>
+            <button className="botao" onClick={() => entradaPasta.current?.click()}>Escolher uma pasta</button>
+          </div>
+          <input
+            ref={entradaArquivos}
+            type="file"
+            accept="image/*,.heic,.heif"
+            multiple
+            hidden
+            onChange={(e) => { adicionarArquivos([...(e.target.files ?? [])]); e.target.value = ''; }}
+          />
+          <input
+            ref={entradaPasta}
+            type="file"
+            multiple
+            hidden
+            {...{ webkitdirectory: '', directory: '' }}
+            onChange={(e) => { adicionarArquivos([...(e.target.files ?? [])]); e.target.value = ''; }}
+          />
+        </section>
+
+        {resumo.total > 0 && (
+          <section className="fila">
+            <div className="fila-topo">
+              <strong>
+                {resumo.emAndamento
+                  ? `Enviando… ${resumo.prontas} de ${resumo.total}`
+                  : `Pronto: ${resumo.ok} enviada${resumo.ok === 1 ? '' : 's'}`}
+              </strong>
+              <span className="suave">
+                {resumo.repetidas > 0 && ` · ${resumo.repetidas} já estava${resumo.repetidas === 1 ? '' : 'm'} no álbum`}
+                {resumo.erros > 0 && ` · ${resumo.erros} com erro`}
+              </span>
+              <span className="espaco" />
+              {resumo.erros > 0 && !resumo.emAndamento && (
+                <button className="botao pequeno" onClick={tentarDeNovo}>Tentar de novo</button>
+              )}
+              {!resumo.emAndamento && <button className="botao pequeno discreto" onClick={limparConcluidos}>Limpar lista</button>}
+            </div>
+            <div className="barra-geral"><span style={{ width: `${resumo.progresso * 100}%` }} /></div>
+            <ul className="fila-itens">
+              {fila
+                .filter((i) => i.estado !== 'ok' || resumo.emAndamento)
+                .slice(-60)
+                .map((i) => (
+                  <li key={i.chave} className={`item-${i.estado}`}>
+                    <span className="item-nome" title={i.nome}>{i.nome}</span>
+                    <span className="item-estado">
+                      {{
+                        esperando: 'na fila',
+                        verificando: 'verificando…',
+                        enviando: `${Math.round(i.progresso * 100)}%`,
+                        ok: '✓ enviada',
+                        repetida: 'já estava no álbum',
+                        erro: i.erro ?? 'erro',
+                      }[i.estado]}
+                    </span>
+                  </li>
+                ))}
+            </ul>
+          </section>
+        )}
+
+        {/* FOTOS DO ÁLBUM */}
+        <section className="acervo">
+          <div className={`barra-acervo ${selecao.size ? 'com-selecao' : ''}`}>
+            {selecao.size ? (
+              <>
+                <strong>{selecao.size} selecionada{selecao.size === 1 ? '' : 's'}</strong>
+                <button className="botao pequeno discreto" onClick={() => setSelecao(new Set(fotos.map((f) => f.id)))}>
+                  Selecionar todas ({fotos.length})
+                </button>
+                <button className="botao pequeno discreto" onClick={() => setSelecao(new Set())}>Limpar seleção</button>
+                <span className="espaco" />
+                <button className="botao pequeno perigo" onClick={() => setConfirmando(true)}>
+                  Apagar {selecao.size} foto{selecao.size === 1 ? '' : 's'}
+                </button>
+              </>
+            ) : (
+              <>
+                <h2>Fotos no álbum <span className="contador">{fotos.length}</span></h2>
+                <span className="suave">{fotos.length > 0 && `${formatoTamanho(espacoUsado)} usados`}</span>
+                <span className="espaco" />
+                {fotos.length > 0 && (
+                  <>
+                    <span className="suave dica">Clique nas fotos para selecionar · Shift+clique seleciona várias</span>
+                    <button className="botao pequeno" onClick={() => setSelecao(new Set(fotos.map((f) => f.id)))}>
+                      Selecionar todas
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+
+          {carregandoFotos ? (
+            <p className="suave">Carregando fotos…</p>
+          ) : fotos.length === 0 ? (
+            <p className="suave vazio">Nenhuma foto ainda. Envie as primeiras aí em cima.</p>
+          ) : (
+            <div className="grade">
+              {fotos.map((f, i) => (
+                <div
+                  key={f.id}
+                  className={`item ${selecao.has(f.id) ? 'selecionada' : ''}`}
+                  onClick={(e) => clicarFoto(i, e)}
+                  role="checkbox"
+                  aria-checked={selecao.has(f.id)}
+                  tabIndex={0}
+                  onKeyDown={(e) => e.key === ' ' && (e.preventDefault(), clicarFoto(i, e as unknown as React.MouseEvent))}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={f.miniaturaUrl} alt={f.nome} loading="lazy" draggable={false} />
+                  <span className="marcador" aria-hidden="true">{selecao.has(f.id) ? '✓' : ''}</span>
+                  <button
+                    className="ampliar"
+                    title="Ver maior"
+                    onClick={(e) => { e.stopPropagation(); setVisor(i); }}
+                  >
+                    ⤢
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </main>
+
+      {confirmando && (
+        <div className="modal-fundo" onClick={() => !apagando && setConfirmando(false)}>
+          <div className="modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+            <h3>Apagar {selecao.size} foto{selecao.size === 1 ? '' : 's'}?</h3>
+            <p className="suave">As fotos saem do álbum e do armazenamento. Isso não pode ser desfeito.</p>
+            <div className="modal-botoes">
+              <button className="botao" onClick={() => setConfirmando(false)} disabled={apagando}>Cancelar</button>
+              <button className="botao perigo" onClick={apagarSelecionadas} disabled={apagando} autoFocus>
+                {apagando ? 'Apagando…' : 'Apagar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {fotoVisor && (
+        <div className="visor" onClick={() => setVisor(null)}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={fotoVisor.url} alt={fotoVisor.nome} onClick={(e) => e.stopPropagation()} />
+          <button className="visor-fechar" aria-label="Fechar" onClick={() => setVisor(null)}>✕</button>
+          <button className="visor-nav ant" aria-label="Anterior" onClick={(e) => { e.stopPropagation(); setVisor((visor! - 1 + fotos.length) % fotos.length); }}>‹</button>
+          <button className="visor-nav prox" aria-label="Próxima" onClick={(e) => { e.stopPropagation(); setVisor((visor! + 1) % fotos.length); }}>›</button>
+          <p className="visor-legenda">
+            {fotoVisor.nome} · {fotoVisor.largura}×{fotoVisor.altura} · enviada em {formatoData.format(new Date(fotoVisor.criadaEm))} · {visor! + 1} de {fotos.length}
+          </p>
+        </div>
+      )}
+
+      {arrastando && <div className="soltar-aqui"><span>Solte para enviar ao álbum</span></div>}
+      {aviso && <div className="aviso">{aviso}</div>}
+    </>
+  );
+}

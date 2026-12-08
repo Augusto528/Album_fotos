@@ -1,18 +1,29 @@
 {
   "name": "album-fotos",
-  "version": "1.0.0",
-  "description": "Álbum de fotos com upload fácil e mural aleatório",
-  "main": "server.js",
-  "type": "commonjs",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Mural de fotos antigas de família, com envio protegido por senha",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js",
-    "test": "node --test"
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "tsc --noEmit",
+    "test": "vitest run"
   },
-  "engines": { "node": ">=18" },
-  "license": "MIT",
+  "engines": {
+    "node": ">=20.9"
+  },
   "dependencies": {
-    "express": "^4.21.2",
-    "multer": "^2.0.2"
+    "@supabase/supabase-js": "^2.120.0",
+    "next": "16.5",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
   }
 }
