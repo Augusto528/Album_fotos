@@ -93,9 +93,14 @@ app.get('/api/fotos', (req, res) => {
 });
 
 // Sorteia N fotos aleatórias.
+// "excluir" (opcional): ids separados por vírgula que só entram se faltar foto,
+// para o mural não repetir as fotos da rodada anterior.
 app.get('/api/aleatorias', (req, res) => {
-  const n = Math.min(Math.max(parseInt(req.query.n, 10) || 12, 1), 60);
-  res.json(embaralhar(fotos).slice(0, n).map(publica));
+  const n = Math.min(Math.max(parseInt(req.query.n, 10) || 5, 1), 60);
+  const excluir = new Set(String(req.query.excluir || '').split(',').filter(Boolean));
+  const novas = embaralhar(fotos.filter((f) => !excluir.has(f.id)));
+  const repetidas = embaralhar(fotos.filter((f) => excluir.has(f.id)));
+  res.json(novas.concat(repetidas).slice(0, n).map(publica));
 });
 
 // Envio de uma ou várias fotos (campo "fotos").
@@ -135,7 +140,8 @@ app.delete('/api/fotos/:id', exigirSenha, (req, res) => {
 });
 
 app.use('/fotos', express.static(PHOTOS_DIR, { maxAge: '30d', immutable: true }));
-app.use(express.static(path.join(__dirname, 'public')));
+// /enviar abre public/enviar.html (página de envio, separada do mural).
+app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 
 if (require.main === module) {
   app.listen(PORT, () => {

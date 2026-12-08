@@ -54,3 +54,20 @@ test('apaga foto', async () => {
   const lista = await (await fetch(`${base}/api/fotos`)).json();
   assert.strictEqual(lista.length, 4);
 });
+
+test('sorteio padrão traz 5 fotos e evita as excluídas', async () => {
+  const todas = await (await fetch(`${base}/api/fotos`)).json();
+  const padrao = await (await fetch(`${base}/api/aleatorias`)).json();
+  assert.strictEqual(padrao.length, Math.min(5, todas.length));
+  const excluir = todas.slice(0, 2).map((f) => f.id);
+  for (let i = 0; i < 10; i++) {
+    const r = await (await fetch(`${base}/api/aleatorias?n=2&excluir=${excluir.join(',')}`)).json();
+    assert.ok(r.every((f) => !excluir.includes(f.id)));
+  }
+});
+
+test('página de envio fica em /enviar', async () => {
+  const r = await fetch(`${base}/enviar`);
+  assert.strictEqual(r.status, 200);
+  assert.match(await r.text(), /Arraste fotos/);
+});

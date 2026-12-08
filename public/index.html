@@ -3,84 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Álbum de fotos</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="estilo.css">
+  <title>Álbum de família</title>
+  <link rel="stylesheet" href="mural.css">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📷</text></svg>">
 </head>
 <body>
-  <header class="topo">
-    <h1 class="marca">Álbum de fotos</h1>
-    <nav class="abas" role="tablist">
-      <button class="aba ativa" data-tela="mural" role="tab">Mural</button>
-      <button class="aba" data-tela="enviar" role="tab">Enviar fotos</button>
-      <button class="aba" data-tela="todas" role="tab">Todas <span id="contador" class="contador">0</span></button>
-    </nav>
-  </header>
-
-  <!-- MURAL ALEATÓRIO -->
-  <main id="tela-mural" class="tela ativa">
-    <div class="controles">
-      <div class="grupo">
-        <button id="sortear" class="botao principal">🎲 Sortear novas fotos</button>
-        <button id="auto" class="botao" aria-pressed="false">▶ Automático</button>
-      </div>
-      <div class="grupo">
-        <label class="seletor">Estilo
-          <select id="estilo">
-            <option value="polaroid">Polaroids na mesa</option>
-            <option value="mosaico">Mosaico</option>
-            <option value="filme">Rolo de filme</option>
-          </select>
-        </label>
-        <label class="seletor">Quantidade
-          <select id="quantidade">
-            <option>6</option>
-            <option>9</option>
-            <option selected>12</option>
-            <option>18</option>
-            <option>24</option>
-          </select>
-        </label>
-      </div>
-    </div>
-    <section id="mural" class="mural polaroid" aria-live="polite"></section>
-    <div id="vazio" class="vazio" hidden>
-      <p class="vazio-titulo">Seu álbum ainda está vazio</p>
-      <p>Envie algumas fotos para ver o mural ganhar vida.</p>
-      <button class="botao principal" data-ir="enviar">Enviar fotos</button>
-    </div>
-  </main>
-
-  <!-- ENVIO -->
-  <main id="tela-enviar" class="tela">
-    <label id="zona" class="zona" tabindex="0">
-      <input id="arquivos" type="file" accept="image/*" multiple hidden>
-      <span class="zona-icone">⬆</span>
-      <span class="zona-titulo">Arraste fotos para cá</span>
-      <span class="zona-sub">ou clique para escolher · também dá para colar (Ctrl+V)</span>
-    </label>
-    <ul id="fila" class="fila"></ul>
-  </main>
-
-  <!-- TODAS -->
-  <main id="tela-todas" class="tela">
-    <section id="grade" class="grade"></section>
-  </main>
-
-  <!-- VISUALIZADOR -->
-  <div id="visor" class="visor" hidden>
-    <button class="visor-fechar" aria-label="Fechar">✕</button>
-    <button class="visor-nav ant" aria-label="Anterior">‹</button>
-    <img id="visor-img" alt="">
-    <button class="visor-nav prox" aria-label="Próxima">›</button>
-    <p id="visor-legenda" class="visor-legenda"></p>
-  </div>
-
-  <div id="aviso" class="aviso" hidden></div>
-
-  <script src="app.js"></script>
+  <!-- O mural só mostra as fotos. O envio fica em /enviar. -->
+  <main id="mural" class="mural" aria-live="polite"></main>
+  <p id="vazio" class="vazio" hidden>Ainda não há fotos no álbum.</p>
+  <script src="mural.js"></script>
 </body>
 </html>
