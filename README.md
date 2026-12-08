@@ -1,92 +1,96 @@
 # 📷 Álbum de fotos
 
-Um mural para fotos antigas de família. A página principal mostra **só as fotos**: a cada poucos segundos ela sorteia algumas fotos do acervo e as arruma na tela como cópias em papel espalhadas sobre uma mesa, cada uma no seu tamanho e formato original. O envio de fotos fica numa página separada, que não aparece no mural.
+Um mural para fotos antigas de família. A página principal mostra **só as fotos**: a cada poucos segundos ela sorteia algumas fotos do acervo e as arruma na tela como cópias em papel espalhadas sobre uma mesa, cada uma no seu tamanho e formato original, com o fundo nas cores das fotos. O envio e a organização ficam numa página separada, protegida por senha.
+
+Feito com **Next.js + TypeScript**, hospedado na **Vercel**, com fotos e dados no **Supabase** (Storage + Postgres).
 
 ## As duas páginas
 
-### Mural: `http://localhost:3000/`
+### Mural: `/`
 
 - Mostra apenas as fotos, sem botões nem menus. Ideal para deixar numa TV, monitor ou tablet.
 - A cada 15 segundos sorteia fotos novas, evitando repetir as que acabaram de aparecer.
-- **A quantidade muda a cada sorteio** (normalmente de 3 a 6; de 2 a 4 em celular em pé). O mural testa várias combinações das fotos sorteadas e escolhe uma quantidade que o formato delas permite: fotos que ficam grandes juntas vêm em menor número, fotos que se encaixam bem vêm em maior número.
-- Respeita as **dimensões de cada foto** (retrato, paisagem, quadrada, panorâmica). O tamanho na tela também varia um pouco a cada sorteio, e a arrumação (uma, duas ou mais linhas) muda de vez em quando.
-- Cada foto ganha borda de papel, sombra e um leve giro, como uma cópia antiga.
-- **O fundo acompanha as cores das fotos**: o mural tira a cor de cada foto e pinta o fundo com versões escuras e suaves dessas cores, mudando devagar a cada sorteio. Fotos em preto e branco ou sépia deixam o fundo num marrom acinzentado quente.
-- **Espaçamento equilibrado**: o espaço que sobra é repartido entre as fotos, sem apertar nem deixar buracos grandes.
-- Atalhos: **espaço** ou **→** sorteia na hora, **F** ou clique duplo entra em tela cheia. O cursor some quando o mouse fica parado.
-- Dá para ajustar pela URL:
-  - `/?n=3` fixa a quantidade de fotos por sorteio (1 a 12), em vez de variar
-  - `/?intervalo=30` muda o tempo entre sorteios, em segundos
-  - os dois juntos: `/?n=5&intervalo=20`
+- **A quantidade muda a cada sorteio** (normalmente de 3 a 6; de 2 a 4 em celular em pé), conforme o formato das fotos sorteadas.
+- Respeita as **dimensões de cada foto** (retrato, paisagem, quadrada, panorâmica), com borda de papel, sombra e um leve giro.
+- **O fundo acompanha as cores das fotos**, em tons escuros e suaves, mudando devagar.
+- Atalhos: **espaço** ou **→** sorteia na hora, **F** ou clique duplo entra em tela cheia.
+- Pela URL: `/?n=3` fixa a quantidade; `/?intervalo=30` muda o tempo entre sorteios (segundos).
 
-### Envio: `http://localhost:3000/enviar`
+### Envio e organização: `/enviar`
 
-- Arraste fotos para a página, clique para escolher ou cole com Ctrl+V. Várias de uma vez, com barra de progresso por foto. Aceita JPG, PNG, GIF, WebP, AVIF e HEIC (até 25 MB cada, configurável).
-- Aba **Todas**: grade com todas as fotos, para ver em tela cheia (setas ← → navegam) ou apagar.
-- **Senha opcional** para enviar e apagar fotos (veja `ALBUM_SENHA` abaixo).
+- Pede a senha do álbum (fica lembrada por 90 dias naquele navegador).
+- **Envio em massa**: arraste muitas fotos ou **pastas inteiras** (inclusive subpastas), use "Escolher fotos" / "Escolher uma pasta", ou cole com Ctrl+V. Envia 3 por vez, com barra de progresso geral.
+- **Fotos repetidas são puladas** automaticamente (compara uma impressão digital de cada arquivo).
+- Fotos muito grandes são reduzidas para 2048 px no maior lado antes do envio (o mural nunca mostra maior que isso e economiza espaço). Também é gerada uma miniatura para a página de envio.
+- **Exclusão em massa**: clique nas fotos para selecionar, **Shift+clique** seleciona um intervalo, "Selecionar todas" (ou Ctrl+A), e apague todas de uma vez. Delete/Backspace também abre a confirmação.
+- Botão ⤢ em cada foto abre a foto grande (setas ← → navegam).
+- Formatos: JPG, PNG, WebP, GIF, AVIF. Fotos HEIC (iPhone) só abrem pelo Safari; em outros navegadores, converta para JPG.
 
-> Fotos escaneadas: quanto melhor a digitalização, mais bonito fica o mural. Não precisa cortar as fotos num tamanho padrão, o mural se adapta a qualquer formato.
+## Rodar no seu computador
 
-## Como rodar
-
-Precisa do [Node.js](https://nodejs.org) 18 ou mais novo.
+Precisa do [Node.js](https://nodejs.org) 20.9 ou mais novo.
 
 ```bash
 npm install
-npm start
+npm run dev
 ```
 
-Abra <http://localhost:3000> para ver o mural e <http://localhost:3000/enviar> para enviar fotos.
+Abra <http://localhost:3000> (mural) e <http://localhost:3000/enviar> (envio).
 
-### Com Docker
+Sem as variáveis do Supabase, o site roda em **modo local**: as fotos ficam na pasta `.dados/` do projeto e não precisa de senha (a menos que você defina `ALBUM_SENHA`). Bom para testar.
 
-```bash
-docker build -t album-fotos .
-docker run -d -p 3000:3000 -v album-dados:/data --name album album-fotos
-```
+Para usar o Supabase também no computador, copie `.env.example` para `.env.local` e preencha.
 
-As fotos ficam salvas no volume `album-dados`.
+## Publicar (Supabase + Vercel)
 
-## Configuração (variáveis de ambiente)
+### 1. Supabase (fotos e dados)
 
-| Variável       | Padrão    | Para que serve                                             |
-| -------------- | --------- | ---------------------------------------------------------- |
-| `PORT`         | `3000`    | Porta do servidor                                          |
-| `DATA_DIR`     | `./data`  | Onde ficam as fotos (`fotos/`) e o banco (`fotos.json`)    |
-| `ALBUM_SENHA`  | (vazio)   | Se definida, pede essa senha para enviar ou apagar fotos   |
-| `MAX_MB`       | `25`      | Tamanho máximo de cada foto, em MB                         |
+1. Crie uma conta em <https://supabase.com> e um projeto novo (plano Free serve). Anote a senha do banco num lugar seguro (o site não usa, mas o Supabase pede).
+2. No projeto, abra **SQL Editor → New query**, cole todo o conteúdo de [`supabase/schema.sql`](supabase/schema.sql) e clique **Run**. Isso cria a tabela `fotos` e o bucket `fotos`.
+3. Em **Project Settings → API Keys** (ou **Data API**), copie:
+   - a **Project URL** (algo como `https://abcd1234.supabase.co`);
+   - a chave **secret** / **service_role**. Ela é secreta: só vai na Vercel, nunca no código nem em mensagens.
 
-Exemplo: `ALBUM_SENHA=minhasenha npm start`
+### 2. Vercel (site)
 
-> Se o site ficar acessível pela internet, defina `ALBUM_SENHA`. Sem ela, qualquer pessoa com o link pode enviar ou apagar fotos.
+1. Entre em <https://vercel.com> com sua conta do GitHub e clique em **Add New → Project**.
+2. Importe o repositório `Album_fotos`. O Next.js é detectado sozinho.
+3. Em **Environment Variables**, adicione:
+
+   | Nome                         | Valor                                           |
+   | ---------------------------- | ----------------------------------------------- |
+   | `SUPABASE_URL`               | a Project URL do Supabase                       |
+   | `SUPABASE_SERVICE_ROLE_KEY`  | a chave secret / service_role do Supabase       |
+   | `ALBUM_SENHA`                | a senha que você quer usar para enviar e apagar |
+
+4. Clique **Deploy**. O site fica em `https://<nome-do-projeto>.vercel.app`. Cada mudança na branch `main` publica sozinha.
+
+> Sem `ALBUM_SENHA`, o site publicado se recusa a aceitar envios e exclusões: assim ninguém mexe no álbum por engano.
+
+### Trazer as fotos da versão antiga
+
+Na página `/enviar` do site novo, clique em **Escolher uma pasta** e escolha a pasta `data/fotos` da versão antiga (ou arraste a pasta). Todas são enviadas de uma vez e as repetidas são puladas.
+
+## Limites do plano gratuito do Supabase
+
+- **1 GB** de arquivos: com as fotos reduzidas (cerca de 300 a 800 KB cada), cabem de 1.500 a 3.000 fotos. A página `/enviar` mostra o espaço usado.
+- **5 GB** de tráfego por mês. O navegador guarda as fotos já vistas (cache de 1 ano), então uma TV mostrando o mural baixa cada foto praticamente uma vez só.
+- Projetos gratuitos **pausam depois de 1 semana sem nenhum acesso**. Um mural aberto ou uma visita por semana evita isso; se pausar, é só reativar no painel do Supabase.
+
+Valores conferidos em <https://supabase.com/pricing> (dezembro de 2026).
 
 ## Como funciona
 
-- **Servidor** (`server.js`): Node.js + Express. As fotos são salvas em disco com nome aleatório e os dados de cada uma (nome original, data, tamanho) num arquivo JSON. Sem banco de dados para instalar.
-- **Sorteio**: o endpoint `/api/aleatorias?n=4` embaralha todas as fotos com o algoritmo Fisher-Yates (usando aleatoriedade criptográfica) e devolve as primeiras `n`, então nunca repete foto no mesmo sorteio. O mural manda junto as fotos da rodada anterior em `excluir`, que só voltam se faltar foto.
-- **Arrumação**: o mural (`public/mural.js`) pede 10 fotos candidatas, carrega cada uma para saber suas dimensões e, para cada quantidade possível, testa combinações e divisões em linhas mantendo a proporção de cada foto. Cada arrumação ganha uma nota pela área de tela que as fotos ocupam, perdendo pontos se ficar apertada (mais de ~62% da tela) ou se uma foto ficar minúscula. Entre as boas, sorteia uma.
-- **Cores do fundo**: cada foto é reduzida a 24×24 pixels num canvas para tirar a cor média (pixels com mais cor pesam mais). O fundo usa essas cores bem escurecidas e com saturação limitada.
-- **Interface** (`public/`): HTML, CSS e JavaScript puros, sem etapa de build. `index.html` + `mural.js` são o mural; `enviar.html` + `enviar.js` são a página de envio.
-
-### API
-
-| Método   | Rota                    | Descrição                                     |
-| -------- | ----------------------- | --------------------------------------------- |
-| `GET`    | `/api/fotos`            | Lista todas as fotos (mais recentes primeiro) |
-| `GET`    | `/api/aleatorias?n=4`   | Sorteia `n` fotos (1 a 60, padrão 5); `excluir=id1,id2` evita fotos |
-| `POST`   | `/api/fotos`            | Envia fotos (multipart, campo `fotos`)        |
-| `DELETE` | `/api/fotos/:id`        | Apaga uma foto                                |
-
-## Backup
-
-Basta copiar a pasta `data/` (ou o volume do Docker). Ela tem tudo: as fotos e o `fotos.json`.
+- **`app/page.tsx` + `components/Mural.tsx`**: o mural. Pede 10 fotos candidatas a `/api/aleatorias`, decide quantas mostrar com base nas dimensões guardadas no banco (sem baixar as que não vão aparecer), baixa só as escolhidas e as arruma (`lib/layout.ts`). O fundo usa a cor média de cada foto, calculada no envio (`lib/cores.ts`).
+- **`app/enviar/page.tsx` + `components/PainelEnvio.tsx`**: envio e organização. O navegador prepara cada foto (`lib/imagem.ts`), pergunta ao servidor quais já existem, pede endereços de envio assinados e manda os arquivos **direto para o Supabase Storage** (fotos grandes não passam pelo servidor da Vercel, que limita o tamanho das requisições). Depois registra os dados da foto.
+- **`app/api/*`**: rotas do servidor. Só `/api/aleatorias` é pública; listar, enviar e apagar exigem o cookie de sessão obtido em `/api/entrar`.
+- **`lib/repo.ts`**: guarda e lê as fotos no Supabase, ou na pasta `.dados/` no modo local.
+- **`lib/auth.ts`**: senha do álbum. O cookie é uma assinatura derivada da senha: trocar `ALBUM_SENHA` desconecta todo mundo.
 
 ## Testes
 
 ```bash
-npm test
+npm test        # testes do layout do mural e das cores
+npm run lint    # checagem de tipos do TypeScript
+npm run build   # build de produção
 ```
-
-## Onde hospedar
-
-Qualquer serviço que rode Node.js ou Docker **com disco persistente** serve: um VPS, Render ou Railway com volume, Fly.io com volume, ou um Raspberry Pi em casa. Serviços "serverless" sem disco (como Vercel) apagariam as fotos.
