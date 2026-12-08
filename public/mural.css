@@ -7,11 +7,29 @@ html, body {
   height: 100%;
   overflow: hidden;
   background-color: #2a221c;
-  /* luz suave no centro, cantos escuros */
+  cursor: default;
+}
+
+/* Fundo que acompanha as cores das fotos: duas camadas que se revezam com fade. */
+.fundo { position: fixed; inset: 0; z-index: 0; }
+.fundo-camada {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 3s ease;
+  background-color: #2a221c;
   background-image:
     radial-gradient(ellipse at 50% 45%, rgba(255, 220, 170, .10), transparent 65%),
-    radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, .55) 100%);
-  cursor: default;
+    linear-gradient(160deg, #2e2620, #1b1612);
+}
+.fundo-camada.ativa { opacity: 1; }
+/* luz suave no centro e cantos escuros, sempre por cima da cor */
+.vinheta {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, .4) 100%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='r'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23r)' opacity='.05'/%3E%3C/svg%3E");
 }
 
 body.sem-mouse { cursor: none; }
@@ -19,6 +37,7 @@ body.sem-mouse { cursor: none; }
 .mural {
   position: fixed;
   inset: 0;
+  z-index: 1;
 }
 
 /* Cada foto é uma "cópia em papel": borda clara, sombra e um leve giro. */
@@ -79,6 +98,7 @@ body.sem-mouse { cursor: none; }
 
 .vazio {
   position: fixed;
+  z-index: 2;
   inset: 0;
   display: grid;
   place-items: center;
